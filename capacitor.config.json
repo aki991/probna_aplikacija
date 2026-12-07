@@ -1,0 +1,6 @@
+{
+  "appId": "rs.amdigital.radionica.probna",
+  "appName": "Radionica probna",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

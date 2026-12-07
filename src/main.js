@@ -1,0 +1,517 @@
+import '@fontsource/barlow/400.css';
+import '@fontsource/barlow/500.css';
+import '@fontsource/barlow/600.css';
+import '@fontsource/barlow/700.css';
+import '@fontsource/barlow-condensed/700.css';
+import './style.css';
+
+import { Capacitor } from '@capacitor/core';
+import { SpeechRecognition } from '@capacitor-community/speech-recognition';
+import { Camera } from '@capacitor/camera';
+import { AppLauncher } from '@capacitor/app-launcher';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import { get, set, del, keys } from 'idb-keyval';
+import { search, searchBest, intlPhone, toLatin } from './search.js';
+
+const isNative = Capacitor.isNativePlatform();
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const enc = encodeURIComponent;
+
+const ICON = {
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  call: '<svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
+  msg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+  cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+  cart: '<svg viewBox="0 0 24 24"><path d="M3 7h18l-2 11H5zM8 7V5a4 4 0 0 1 8 0v2"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>'
+};
+
+const SEED = [
+  { owner: 'Dragan Stefanović', phone: '060 000 0001', car: 'Opel Astra J 1.7 CDTI', year: '2012', plate: 'SP 112-TR' },
+  { owner: 'Dragan Milić', phone: '060 000 0002', car: 'Opel Corsa D 1.2', year: '2009', plate: 'SD 331-AB' },
+  { owner: 'Marko Petrović', phone: '060 000 0003', car: 'VW Golf 7 1.6 TDI', year: '2015', plate: 'SD 045-KM' },
+  { owner: 'Jelena Marković', phone: '060 000 0004', car: 'Fiat Punto 1.2', year: '2008', plate: 'SD 090-VN' },
+  { owner: 'Stefan Đorđević', phone: '060 000 0005', car: 'BMW X1 2.0d', year: '2010', plate: 'BG 2281-AE' },
+  { owner: 'Milan Stefanović', phone: '060 000 0006', car: 'Opel Astra H 1.4', year: '2007', plate: 'SP 077-LO' },
+  { owner: 'Nenad Ilić', phone: '060 000 0007', car: 'Škoda Octavia 2.0 TDI', year: '2014', plate: 'SD 512-CC' },
+  { owner: 'Ivana Jovanović', phone: '060 000 0008', car: 'Renault Clio 4 1.5 dCi', year: '2016', plate: 'SD 208-IJ' }
+].map((v, i) => ({ id: 'v' + (i + 1), ...v }));
+
+const S = {
+  tab: 'pretraga',
+  vehicles: [],
+  query: '',
+  heard: '',
+  results: null,
+  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '' },
+  log: []
+};
+
+// ---------- podaci (samo na telefonu) ----------
+async function load() {
+  S.vehicles = (await get('vehicles')) || SEED;
+  S.settings = { ...S.settings, ...((await get('settings')) || {}) };
+  if (!(await get('vehicles'))) await set('vehicles', S.vehicles);
+}
+const saveVehicles = () => set('vehicles', S.vehicles);
+const saveSettings = () => set('settings', S.settings);
+const getPhotos = async (id) => (await get('photos:' + id)) || [];
+const setPhotos = (id, list) => set('photos:' + id, list);
+
+// ---------- pomoćne ----------
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (t.hidden = true), ms);
+}
+function logTest(line) {
+  S.log.unshift(new Date().toLocaleTimeString('sr-RS') + ' – ' + line);
+  S.log = S.log.slice(0, 12);
+}
+
+async function openUrl(url, what) {
+  try {
+    if (isNative) {
+      const r = await AppLauncher.openUrl({ url });
+      if (r && r.completed === false) { toast(what + ': aplikacija nije pronađena'); logTest(what + ': NIJE otvoreno'); return; }
+    } else {
+      window.location.href = url;
+    }
+    logTest(what + ': otvoreno');
+  } catch (e) {
+    toast(what + ': ne može da se otvori (' + (e.message || e) + ')');
+    logTest(what + ': GREŠKA ' + (e.message || e));
+  }
+}
+const urls = {
+  call: (p) => `tel:+${intlPhone(p)}`,
+  sms: (p, t) => `sms:+${intlPhone(p)}?body=${enc(t)}`,
+  viber: (p, t, plus = S.settings.viberPlus) => `viber://chat?number=${plus ? '%2B' : ''}${intlPhone(p)}&draft=${enc(t)}`,
+  forward: (t) => `viber://forward?text=${enc(t)}`
+};
+
+const firstName = (owner) => String(owner || '').split(' ')[0];
+const doneMsg = (v) => `Poštovani, vaš ${v.car}${v.plate ? ' (' + v.plate + ')' : ''} je gotov.\nUrađeno: \nUkupno:  din\nMožete doći po auto.`;
+const partsMsg = (v) => `${v.car}${v.year ? ', ' + v.year : ''}\nPotrebni delovi:\n- `;
+
+// ---------- glas ----------
+async function listen() {
+  if (!isNative) { toast('Glas radi samo u instaliranoj aplikaciji na telefonu'); return null; }
+  try {
+    const av = await SpeechRecognition.available();
+    if (!av.available) { toast('Prepoznavanje govora nije dostupno na ovom telefonu'); return null; }
+    let p = await SpeechRecognition.checkPermissions();
+    if (p.speechRecognition !== 'granted') p = await SpeechRecognition.requestPermissions();
+    if (p.speechRecognition !== 'granted') { toast('Potrebna je dozvola za mikrofon'); return null; }
+    const r = await SpeechRecognition.start({
+      language: S.settings.lang, maxResults: 5, prompt: 'Recite ime ili auto…', partialResults: false, popup: true
+    });
+    return (r.matches || []).map(toLatin);
+  } catch (e) {
+    const m = String(e.message || e);
+    if (!/cancel|no match|didn't understand/i.test(m)) toast('Glas: ' + m);
+    return null;
+  }
+}
+
+async function voiceSearch() {
+  const variants = await listen();
+  if (!variants || !variants.length) return;
+  const best = searchBest(S.vehicles, variants);
+  S.query = best.text;
+  S.heard = best.text;
+  S.results = best.results;
+  render();
+  if (best.results.length === 1 && best.command) {
+    const v = best.results[0];
+    if (best.command === 'call') openUrl(urls.call(v.phone), 'Poziv');
+    else openVehicle(v.id);
+  } else if (best.results.length === 1) {
+    openVehicle(best.results[0].id);
+  }
+}
+
+// ---------- kamera ----------
+function shrink(src, maxSide = 1280, quality = 0.6) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k);
+      c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      res({ dataUrl: c.toDataURL('image/jpeg', quality), w: c.width, h: c.height });
+    };
+    img.onerror = () => rej(new Error('slika ne može da se učita'));
+    img.src = src;
+  });
+}
+const kb = (n) => Math.round(n / 1024) + ' KB';
+const dataUrlBytes = (d) => Math.round((d.length - d.indexOf(',') - 1) * 3 / 4);
+
+async function capturePhoto() {
+  let src;
+  if (isNative) {
+    const r = typeof Camera.takePhoto === 'function'
+      ? await Camera.takePhoto({ quality: 85, correctOrientation: true })
+      : await Camera.getPhoto({ quality: 85, resultType: 'uri', source: 'CAMERA', correctOrientation: true });
+    src = r.webPath;
+  } else {
+    src = await new Promise((res) => {
+      const i = document.createElement('input');
+      i.type = 'file'; i.accept = 'image/*'; i.capture = 'environment';
+      i.onchange = () => res(i.files[0] ? URL.createObjectURL(i.files[0]) : null);
+      i.click();
+    });
+  }
+  if (!src) return null;
+  let origBytes = 0;
+  try { origBytes = (await (await fetch(src)).blob()).size; } catch (e) { /* nije bitno */ }
+  const s = await shrink(src, 1280, 0.6);
+  return { ...s, origBytes, bytes: dataUrlBytes(s.dataUrl) };
+}
+
+// ---------- izvoz / uvoz ----------
+async function exportAll() {
+  const photos = {};
+  for (const k of await keys()) if (String(k).startsWith('photos:')) photos[String(k).slice(7)] = await get(k);
+  const data = { app: 'radionica', format: 1, exportedAt: new Date().toISOString(), vehicles: S.vehicles, photos, settings: S.settings };
+  const json = JSON.stringify(data);
+  const name = `radionica-kopija-${new Date().toISOString().slice(0, 10)}.json`;
+  try {
+    if (isNative) {
+      const w = await Filesystem.writeFile({ path: name, data: json, directory: Directory.Cache, encoding: Encoding.UTF8 });
+      await Share.share({ title: 'Rezervna kopija radionice', text: 'Rezervna kopija podataka radionice', files: [w.uri], dialogTitle: 'Pošalji kopiju' });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      a.download = name; a.click();
+    }
+    logTest(`Izvoz: ${S.vehicles.length} vozila, ${kb(json.length)}`);
+    render();
+  } catch (e) {
+    if (!/cancel/i.test(String(e.message || e))) toast('Izvoz: ' + (e.message || e));
+  }
+}
+
+function importAll() {
+  const i = document.createElement('input');
+  i.type = 'file';
+  i.onchange = async () => {
+    const f = i.files[0];
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (data.app !== 'radionica' || !Array.isArray(data.vehicles)) throw new Error('ovo nije kopija radionice');
+      if (!confirm(`Uvesti ${data.vehicles.length} vozila? Trenutni podaci na ovom telefonu biće zamenjeni.`)) return;
+      for (const k of await keys()) if (String(k).startsWith('photos:')) await del(k);
+      S.vehicles = data.vehicles;
+      await saveVehicles();
+      for (const [id, list] of Object.entries(data.photos || {})) await setPhotos(id, list);
+      logTest(`Uvoz: ${data.vehicles.length} vozila`);
+      toast('Podaci su uvezeni');
+      S.results = null;
+      render();
+    } catch (e) {
+      toast('Uvoz nije uspeo: ' + (e.message || e), 4000);
+    }
+  };
+  i.click();
+}
+
+// ---------- prikaz ----------
+function vehicleCard(v) {
+  return `<button class="card" data-open="${esc(v.id)}">
+    <div class="row"><span class="owner">${esc(v.owner)}</span></div>
+    <div class="row"><span class="car">${esc(v.car)}${v.year ? ' · ' + esc(v.year) : ''}</span>${v.plate ? `<span class="plate"><span>${esc(v.plate)}</span></span>` : ''}</div>
+  </button>`;
+}
+
+function viewPretraga() {
+  const res = S.results ?? (S.query ? search(S.vehicles, S.query).results : null);
+  return `
+    <h1>Pretraga</h1>
+    <div class="sub">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića" ili „pozovi Marka".</div>
+    <div class="searchrow">
+      <label class="searchbox">${ICON.search}
+        <input id="q" placeholder="Ime ili auto…" value="${esc(S.query)}" autocomplete="off">
+      </label>
+      <button class="mic" id="mic" aria-label="Pretraga glasom">${ICON.mic}</button>
+    </div>
+    ${S.heard ? `<div class="heard">Čuo sam: <b>${esc(S.heard)}</b></div>` : ''}
+    <div class="list" id="results">
+      ${res === null ? S.vehicles.slice(0, 5).map(vehicleCard).join('') :
+        res.length ? res.map(vehicleCard).join('') : '<div class="empty">Ništa nije pronađeno. Probaj samo ime ili samo marku auta.</div>'}
+    </div>`;
+}
+
+function viewVozila() {
+  const list = [...S.vehicles].sort((a, b) => a.owner.localeCompare(b.owner, 'sr'));
+  return `
+    <h1>Vozila</h1>
+    <div class="sub">${S.vehicles.length} vozila · sve je sačuvano samo na ovom telefonu</div>
+    <button class="btn" id="add">${ICON.plus} Dodaj vozilo</button>
+    <div class="list">${list.map(vehicleCard).join('')}</div>`;
+}
+
+function viewTestovi() {
+  const s = S.settings;
+  return `
+    <h1>Testovi</h1>
+    <div class="sub">Ovde proveravaš da li sve radi na tvom telefonu.</div>
+
+    <h2>1. Glas</h2>
+    <label class="label">Jezik prepoznavanja</label>
+    <div class="grid3">
+      ${['sr-RS', 'hr-HR', 'bs-BA'].map((l) => `<button class="btn small ${s.lang === l ? 'dark' : 'light'}" data-lang="${l}">${l}</button>`).join('')}
+    </div>
+    <div class="box" id="voiceinfo"><div class="kv"><span>Stanje</span><span>pritisni „Proveri glas"</span></div></div>
+    <div class="grid2" style="margin-top:8px">
+      <button class="btn light small" id="vcheck">Proveri glas</button>
+      <button class="btn small" id="vtry">${ICON.mic} Probaj</button>
+    </div>
+
+    <h2>2. Poziv, SMS, Viber</h2>
+    <label class="label" for="tp">Tvoj broj za test</label>
+    <input class="field" id="tp" inputmode="tel" placeholder="06x xxx xxxx" value="${esc(s.testPhone)}">
+    <div class="stack" style="margin-top:8px">
+      <div class="grid2">
+        <button class="btn ok small" data-t="call">${ICON.call} Poziv</button>
+        <button class="btn small" data-t="sms">${ICON.msg} SMS</button>
+      </div>
+      <div class="grid2">
+        <button class="btn viber small" data-t="viber1">Viber (+381)</button>
+        <button class="btn viber small" data-t="viber2">Viber (381)</button>
+      </div>
+      <button class="btn light small" data-t="forward">${ICON.cart} Viber – izaberi kontakt</button>
+    </div>
+    <div class="sub" style="margin-top:8px">Ako jedno od dva Viber dugmeta otvori pravi razgovor sa tekstom, to dugme koristimo dalje.</div>
+    <label class="label">Viber u kartonu vozila koristi</label>
+    <div class="grid2">
+      <button class="btn small ${s.viberPlus ? 'dark' : 'light'}" data-vplus="1">+381</button>
+      <button class="btn small ${!s.viberPlus ? 'dark' : 'light'}" data-vplus="0">381</button>
+    </div>
+
+    <h2>3. Kamera</h2>
+    <button class="btn dark" id="camtest">${ICON.cam} Slikaj i smanji</button>
+    <div id="caminfo"></div>
+
+    <h2>4. Rezervna kopija</h2>
+    <div class="grid2">
+      <button class="btn small" id="exp">Izvezi sve</button>
+      <button class="btn light small" id="imp">Uvezi kopiju</button>
+    </div>
+    <button class="btn light small" id="reset" style="margin-top:8px">Vrati probne podatke</button>
+
+    <h2>Dnevnik testova</h2>
+    <div class="box">${S.log.length ? S.log.map((l) => `<div class="kv"><span>${esc(l)}</span></div>`).join('') : '<div class="sub" style="margin:0">Još nema testova.</div>'}</div>
+    <div class="sub" style="margin-top:14px">Radionica probna v0.1 · ${isNative ? 'Android aplikacija' : 'pregledač'}</div>`;
+}
+
+function render() {
+  const views = { pretraga: viewPretraga, vozila: viewVozila, testovi: viewTestovi };
+  $('#screen').innerHTML = views[S.tab]();
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
+}
+
+// ---------- karton vozila ----------
+async function openVehicle(id) {
+  const v = S.vehicles.find((x) => x.id === id);
+  if (!v) return;
+  const photos = await getPhotos(id);
+  $('#sheet').innerHTML = `<div class="sheet">
+    <button class="close" data-close>Zatvori</button>
+    <div class="owner" style="font-size:26px">${esc(v.owner)}</div>
+    <div class="car" style="margin:4px 0 2px">${esc(v.car)}${v.year ? ' · ' + esc(v.year) : ''} ${v.plate ? `<span class="plate" style="vertical-align:middle;margin-left:4px"><span>${esc(v.plate)}</span></span>` : ''}</div>
+    <div class="sub">${esc(v.phone || 'nema broja')}</div>
+
+    <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
+
+    <label class="label" for="done">Poruka vlasniku – šta je urađeno</label>
+    <textarea class="field" id="done" rows="4">${esc(doneMsg(v))}</textarea>
+    <div class="grid2" style="margin-top:8px">
+      <button class="btn" data-a="sms">${ICON.msg} SMS</button>
+      <button class="btn viber" data-a="viber">Viber</button>
+    </div>
+
+    <label class="label" for="parts">Naruči delove (izaberi firmu u Viberu)</label>
+    <textarea class="field" id="parts" rows="3">${esc(partsMsg(v))}</textarea>
+    <div class="grid2" style="margin-top:8px">
+      <button class="btn viber small" data-a="forward">${ICON.cart} Viber</button>
+      <button class="btn light small" data-a="share">Druga aplikacija</button>
+    </div>
+
+    <label class="label">Slike (${photos.length})</label>
+    <button class="btn dark small" data-a="photo">${ICON.cam} Slikaj</button>
+    <div class="photos">${photos.map((p) => `<img src="${p.dataUrl}" alt="Slika vozila">`).join('')}</div>
+
+    <button class="btn light small" data-a="delete" style="margin-top:18px;color:#991B1B">Obriši vozilo</button>
+  </div>`;
+  $('#sheet').hidden = false;
+  $('#sheet').dataset.id = id;
+}
+
+async function vehicleAction(a) {
+  const id = $('#sheet').dataset.id;
+  const v = S.vehicles.find((x) => x.id === id);
+  if (!v) return;
+  const done = $('#done')?.value || '';
+  const parts = $('#parts')?.value || '';
+  if (a === 'call') return openUrl(urls.call(v.phone), 'Poziv');
+  if (a === 'sms') return openUrl(urls.sms(v.phone, done), 'SMS');
+  if (a === 'viber') return openUrl(urls.viber(v.phone, done), 'Viber vlasniku');
+  if (a === 'forward') return openUrl(urls.forward(parts), 'Viber delovi');
+  if (a === 'share') { try { await Share.share({ text: parts }); } catch (e) { /* otkazano */ } return; }
+  if (a === 'photo') {
+    try {
+      const p = await capturePhoto();
+      if (!p) return;
+      const list = await getPhotos(id);
+      list.push({ dataUrl: p.dataUrl, at: Date.now() });
+      await setPhotos(id, list);
+      toast(`Slika sačuvana: ${kb(p.bytes)}${p.origBytes ? ' (bila ' + kb(p.origBytes) + ')' : ''}`);
+      openVehicle(id);
+    } catch (e) { if (!/cancel/i.test(String(e.message || e))) toast('Kamera: ' + (e.message || e)); }
+    return;
+  }
+  if (a === 'delete') {
+    if (!confirm(`Obrisati ${v.owner} – ${v.car}?`)) return;
+    S.vehicles = S.vehicles.filter((x) => x.id !== id);
+    await saveVehicles();
+    await del('photos:' + id);
+    closeSheet();
+    S.results = null;
+    render();
+  }
+}
+
+function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; }
+
+function openAdd() {
+  $('#sheet').innerHTML = `<div class="sheet">
+    <button class="close" data-close>Zatvori</button>
+    <h1 style="font-size:28px">Novo vozilo</h1>
+    <label class="label" for="f-owner">Ime i prezime vlasnika</label><input class="field" id="f-owner" autocomplete="off">
+    <label class="label" for="f-phone">Telefon</label><input class="field" id="f-phone" inputmode="tel">
+    <label class="label" for="f-car">Auto (marka i model)</label><input class="field" id="f-car" placeholder="npr. Opel Astra J 1.7 CDTI" autocomplete="off">
+    <div class="grid2">
+      <div><label class="label" for="f-year">Godište</label><input class="field" id="f-year" inputmode="numeric"></div>
+      <div><label class="label" for="f-plate">Tablica</label><input class="field" id="f-plate" autocomplete="off" style="text-transform:uppercase"></div>
+    </div>
+    <button class="btn" id="f-save" style="margin-top:16px">Sačuvaj</button>
+  </div>`;
+  $('#sheet').hidden = false;
+  delete $('#sheet').dataset.id;
+}
+
+async function saveAdd() {
+  const val = (id) => $(id).value.trim();
+  const v = { id: 'v' + Date.now(), owner: val('#f-owner'), phone: val('#f-phone'), car: val('#f-car'), year: val('#f-year'), plate: val('#f-plate').toUpperCase() };
+  if (!v.owner || !v.car) { toast('Upiši bar ime vlasnika i auto'); return; }
+  S.vehicles.push(v);
+  await saveVehicles();
+  closeSheet();
+  toast('Vozilo sačuvano');
+  render();
+}
+
+async function voiceCheck() {
+  const box = $('#voiceinfo');
+  if (!isNative) { box.innerHTML = '<div class="kv"><span>Stanje</span><span class="bad">radi samo u aplikaciji</span></div>'; return; }
+  const rows = [];
+  try {
+    const av = await SpeechRecognition.available();
+    rows.push(['Prepoznavanje', av.available ? '<span class="good">dostupno</span>' : '<span class="bad">nije dostupno</span>']);
+    const p = await SpeechRecognition.checkPermissions();
+    rows.push(['Mikrofon', p.speechRecognition === 'granted' ? '<span class="good">dozvoljen</span>' : esc(p.speechRecognition)]);
+    try {
+      const l = await SpeechRecognition.getSupportedLanguages();
+      const langs = l.languages || [];
+      const has = (x) => langs.some((y) => String(y).toLowerCase() === x.toLowerCase());
+      rows.push(['Jezika na listi', String(langs.length)]);
+      for (const x of ['sr-RS', 'hr-HR', 'bs-BA']) rows.push([x, has(x) ? '<span class="good">ima</span>' : (langs.length ? '<span class="bad">nema na listi</span>' : '?')]);
+    } catch (e) {
+      rows.push(['Lista jezika', 'telefon je ne daje (to je OK, probaj „Probaj")']);
+    }
+  } catch (e) {
+    rows.push(['Greška', esc(e.message || e)]);
+  }
+  box.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join('');
+}
+
+async function voiceTry() {
+  const m = await listen();
+  if (!m) return;
+  logTest(`Glas (${S.settings.lang}): ${m[0] || '—'}`);
+  render();
+  $('#voiceinfo').innerHTML = m.map((t, i) => `<div class="kv"><span>${i + 1}.</span><span>${esc(t)}</span></div>`).join('');
+}
+
+async function camTest() {
+  try {
+    const p = await capturePhoto();
+    if (!p) return;
+    logTest(`Kamera: ${p.origBytes ? kb(p.origBytes) + ' → ' : ''}${kb(p.bytes)} (${p.w}×${p.h})`);
+    render();
+    $('#caminfo').innerHTML = `<div class="box">
+      <div class="kv"><span>Originalna slika</span><span>${p.origBytes ? kb(p.origBytes) : '?'}</span></div>
+      <div class="kv"><span>Posle smanjivanja</span><span class="good">${kb(p.bytes)}</span></div>
+      <div class="kv"><span>Dimenzije</span><span>${p.w} × ${p.h}</span></div>
+      <div class="photos"><img src="${p.dataUrl}" alt="Probna slika" style="width:100%;height:auto"></div></div>`;
+  } catch (e) { if (!/cancel/i.test(String(e.message || e))) toast('Kamera: ' + (e.message || e)); }
+}
+
+// ---------- događaji ----------
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button');
+  if (!t) { if (e.target.id === 'sheet') closeSheet(); return; }
+  if (t.dataset.tab) { S.tab = t.dataset.tab; closeSheet(); render(); $('#screen').scrollTop = 0; return; }
+  if (t.dataset.open) return openVehicle(t.dataset.open);
+  if (t.dataset.close !== undefined) return closeSheet();
+  if (t.dataset.a) return vehicleAction(t.dataset.a);
+  if (t.id === 'mic') return voiceSearch();
+  if (t.id === 'add') return openAdd();
+  if (t.id === 'f-save') return saveAdd();
+  if (t.dataset.lang) { S.settings.lang = t.dataset.lang; saveSettings(); return render(); }
+  if (t.dataset.vplus) { S.settings.viberPlus = t.dataset.vplus === '1'; saveSettings(); return render(); }
+  if (t.id === 'vcheck') return voiceCheck();
+  if (t.id === 'vtry') return voiceTry();
+  if (t.id === 'camtest') return camTest();
+  if (t.id === 'exp') return exportAll();
+  if (t.id === 'imp') return importAll();
+  if (t.id === 'reset') {
+    if (!confirm('Obrisati sve i vratiti probne podatke?')) return;
+    (async () => { for (const k of await keys()) if (String(k).startsWith('photos:')) await del(k); S.vehicles = SEED; await saveVehicles(); S.results = null; render(); })();
+    return;
+  }
+  if (t.dataset.t) {
+    const p = S.settings.testPhone;
+    if (!p) { toast('Upiši svoj broj za test'); return; }
+    const txt = 'Probna poruka iz aplikacije Radionica. Urađeno: mali servis. Ukupno: 9.000 din';
+    if (t.dataset.t === 'call') return openUrl(urls.call(p), 'Poziv');
+    if (t.dataset.t === 'sms') return openUrl(urls.sms(p, txt), 'SMS');
+    if (t.dataset.t === 'viber1') return openUrl(urls.viber(p, txt, true), 'Viber +381');
+    if (t.dataset.t === 'viber2') return openUrl(urls.viber(p, txt, false), 'Viber 381');
+    if (t.dataset.t === 'forward') return openUrl(urls.forward('BMW X1 2.0d, 2010\nPotrebni delovi:\n- set kvačila\n- zamajac'), 'Viber izaberi kontakt');
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'q') {
+    S.query = e.target.value;
+    S.heard = '';
+    S.results = null;
+    const res = S.query ? search(S.vehicles, S.query).results : null;
+    $('#results').innerHTML = res === null ? S.vehicles.slice(0, 5).map(vehicleCard).join('')
+      : res.length ? res.map(vehicleCard).join('') : '<div class="empty">Ništa nije pronađeno.</div>';
+  }
+  if (e.target.id === 'tp') { S.settings.testPhone = e.target.value; saveSettings(); }
+});
+
+load().then(render);

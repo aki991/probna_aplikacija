@@ -15,21 +15,25 @@ const MARKERS = {
   telefon: 'phone', telefona: 'phone', broj: 'phone', mobilni: 'phone', tel: 'phone',
   tablice: 'plate', tablica: 'plate', tablicu: 'plate', registracija: 'plate', registracije: 'plate', registarske: 'plate', registarska: 'plate',
   treba: 'work', kvar: 'work', posao: 'work', potrebno: 'work', potrebna: 'work', potreban: 'work', problem: 'work',
-  popravka: 'work', popravku: 'work', popraviti: 'work', zamena: 'work', zamenu: 'work', zameniti: 'work', servis: 'work', uraditi: 'work'
+  popravka: 'work', popravku: 'work', popraviti: 'work', zamena: 'work', zamenu: 'work', zameniti: 'work', servis: 'work', uraditi: 'work',
+  presao: 'km', presla: 'km', preslo: 'km', kilometraza: 'km', kilometrazu: 'km', kilometraze: 'km', kilometara: 'km', kilometra: 'km',
+  kilometre: 'km', kilometar: 'km', km: 'km', kilometri: 'km'
 };
 // Ove ključne reči su deo opisa posla ("popravka alternatora"), pa ostaju u tekstu.
 const WORK_KEEP = new Set(['popravka', 'popravku', 'popraviti', 'zamena', 'zamenu', 'zameniti', 'servis']);
 // Kad je posao počeo, prekidaju ga samo ova polja (da "auto ne pali" ostane u opisu).
-const WORK_BREAKERS = new Set(['owner', 'phone', 'plate']);
+const WORK_BREAKERS = new Set(['owner', 'phone', 'plate', 'km']);
 
 const FILLER = {
-  owner: new Set(['je', 'se', 'zove', 'zovu', 'mu', 'ime', 'gospodin', 'gospodja', 'gospodjica', 'to', 'od', 'i']),
-  car: new Set(['je', 'marke', 'marka', 'model', 'modela', 'tip', 'to', 'jedan', 'neki', 'i']),
-  year: new Set(['je', 'iz', 'od', 'godine', 'godiste', 'i']),
-  phone: new Set(['je', 'mu', 'njegov', 'njen', 'i']),
-  plate: new Set(['je', 'su', 'mu', 'i']),
-  work: new Set(['da', 'se', 'je', 'mu', 'joj', 'uradi', 'uradio', 'uraditi', 'radi', 'treba', 'potrebno', 'potrebna', 'potreban', 'i', 'na', 'to'])
+  owner: new Set(['je', 'se', 'zove', 'zovu', 'mu', 'ime', 'gospodin', 'gospodja', 'gospodjica', 'to', 'od', 'i', 'u', 'na']),
+  car: new Set(['je', 'marke', 'marka', 'model', 'modela', 'tip', 'to', 'jedan', 'neki', 'i', 'u', 'na']),
+  year: new Set(['je', 'iz', 'od', 'godine', 'godiste', 'i', 'u', 'na']),
+  phone: new Set(['je', 'mu', 'njegov', 'njen', 'i', 'u', 'na', 'telefona']),
+  plate: new Set(['je', 'su', 'mu', 'i', 'na']),
+  work: new Set(['da', 'se', 'je', 'mu', 'joj', 'uradi', 'uradio', 'uraditi', 'radi', 'treba', 'potrebno', 'potrebna', 'potreban', 'i', 'na', 'to']),
+  km: new Set(['je', 'ima', 'oko', 'otprilike', 'preko', 'ukupno', 'i', 'u', 'na', 'km', 'kilometara', 'kilometra', 'kilometre'])
 };
+const THOUSAND = new Set(['hiljada', 'hiljade', 'hiljadu', 'hiljadi', 'iljada', 'hilj']);
 
 // Marke kako ih ljudi izgovore -> kako se pišu.
 const BRANDS = {
@@ -62,7 +66,9 @@ const MODELS = {
   yaris: 'Toyota', jaris: 'Toyota', corolla: 'Toyota', korola: 'Toyota', auris: 'Toyota', avensis: 'Toyota', rav4: 'Toyota',
   qashqai: 'Nissan', kaskaj: 'Nissan', micra: 'Nissan', mikra: 'Nissan', note: 'Nissan',
   berlingo: 'Citroën', xsara: 'Citroën', ksara: 'Citroën', picasso: 'Citroën', pikaso: 'Citroën',
-  ibiza: 'Seat', leon: 'Seat', toledo: 'Seat'
+  ibiza: 'Seat', leon: 'Seat', toledo: 'Seat',
+  x1: 'BMW', x2: 'BMW', x3: 'BMW', x4: 'BMW', x5: 'BMW', x6: 'BMW', x7: 'BMW',
+  a1: 'Audi', a3: 'Audi', a4: 'Audi', a5: 'Audi', a6: 'Audi', a8: 'Audi', q3: 'Audi', q5: 'Audi', q7: 'Audi'
 };
 
 // Modeli izgovoreni "po srpski" -> kako se pišu.
@@ -103,6 +109,7 @@ export function isAddCommand(text) {
 function tokens(text) {
   const src = toLatin(text)
     .replace(/(\d)\s*[,.]\s*(\d)/g, '$1.$2')            // "1, 6" -> "1.6"
+    .replace(/(\d)(km)\b/gi, '$1 $2')                   // "245000km" -> "245000 km"
     .replace(/[“”„"!?;:()]/g, ' ')
     .replace(/,/g, ' ');
   return src.split(/\s+/).filter(Boolean).map((raw) => {
@@ -111,39 +118,70 @@ function tokens(text) {
   }).filter((t) => t.raw);
 }
 
-// Razbij reči u polja po ključnim rečima.
-function segment(toks) {
-  const seg = { owner: [], car: [], year: [], phone: [], plate: [], work: [] };
-  const order = [];               // redosled polja (za godište ispred ključne reči)
-  let field = null;
+// Razbij reči u delove po ključnim rečima: [{ field, toks }] redom kako su izgovoreni.
+// guess=false: reči pre prve ključne reči se ne pogađaju (za izmene: "promeni tablice ...").
+function segment(toks, guess = true) {
+  const runs = [];
+  let run = null;
   let i = 0;
+  const open = (field) => { run = { field, toks: [] }; runs.push(run); };
   // preskoči "ubaci mi novi auto"
   if (toks.length && ADD_VERBS.has(toks[0].n)) {
     i = 1;
     while (i < toks.length && ADD_FILLER.has(toks[i].n)) {
-      // "auto" posle glagola je deo komande, osim ako odmah iza ide marka ("ubaci auto pežo ...")
+      // "auto" posle glagola je deo komande, osim ako odmah iza ide nešto drugo ("ubaci auto pežo ...")
       if (['auto', 'automobil', 'vozilo', 'kola'].includes(toks[i].n) && i + 1 < toks.length && !MARKERS[toks[i + 1].n] && !ADD_FILLER.has(toks[i + 1].n)) {
-        i++; field = 'car'; order.push('car'); break;
+        i++; open('car'); break;
       }
       i++;
     }
   }
   for (; i < toks.length; i++) {
     const t = toks[i];
-    const m = MARKERS[t.n];
-    if (m && !(field === 'work' && !WORK_BREAKERS.has(m))) {
-      if (m !== field) { field = m; order.push(m); }
-      if (m === 'work' && WORK_KEEP.has(t.n)) seg.work.push(t);
+    let m = MARKERS[t.n];
+    if (m && run && run.field === 'plate' && t.raw.length <= 2) m = null;   // "SD 455 KM" – slova na tablici
+    // u imenu vlasnika marka znači da je počeo auto ("Petar Jović vlasnik Opel Astra")
+    if (!m && run && run.field === 'owner' && ((BRANDS[t.n] && !NAME_LIKE_BRANDS.has(t.n)) || /^[xaq]\d$/.test(t.n))) open('car');
+    if (m && !(run && run.field === 'work' && !WORK_BREAKERS.has(m))) {
+      if (!run || m !== run.field) open(m);
+      if (m === 'work' && WORK_KEEP.has(t.n)) run.toks.push(t);
       continue;
     }
-    if (!field) {
+    if (!run) {
+      if (!guess) continue;
       // pre prve ključne reči: ako liči na marku, to je auto, inače vlasnik
-      field = BRANDS[t.n] || MODELS[t.n] ? 'car' : 'owner';
-      order.push(field);
+      open(BRANDS[t.n] || MODELS[t.n] ? 'car' : 'owner');
     }
-    seg[field].push(t);
+    run.toks.push(t);
   }
-  return { seg, order };
+  return runs;
+}
+
+const isNameWord = (t) => /^[a-zčćšđž]{2,}$/i.test(t.raw) && !BRANDS[t.n] && !MODELS[t.n] && !ENGINES[t.n] && !MARKERS[t.n] && !THOUSAND.has(t.n);
+const isKmWord = (t) => (/^\d[\d.]*$/.test(t.raw) && !isYear(t.raw)) || THOUSAND.has(t.n);
+// Marke koje su i imena ljudi – ne prekidaju ime vlasnika.
+const NAME_LIKE_BRANDS = new Set(['lada', 'mini', 'smart', 'sit', 'fau', 'alfa', 'land', 'range', 'kija', 'jaguar', 'tesla']);
+
+// Ključna reč posle vrednosti: "Jovana Milenković vlasnik", "2005 godište", "245 hiljada kilometara".
+// Ako je deo posle ključne reči prazan (ili bez broja), uzmi kraj prethodnog dela.
+function borrowBackwards(runs) {
+  for (let r = 1; r < runs.length; r++) {
+    const cur = runs[r];
+    const prev = runs[r - 1].toks;
+    if (cur.field === 'owner' && !stripFiller(cur.toks, 'owner').length) {
+      let k = prev.length;
+      while (k > 0 && prev.length - k < 3 && isNameWord(prev[k - 1])) k--;
+      if (k < prev.length) cur.toks = prev.splice(k);
+    } else if (cur.field === 'year' && !cur.toks.some((t) => isYear(t.raw))) {
+      const k = prev.length - 1;
+      if (k >= 0 && isYear(prev[k].raw)) cur.toks.unshift(...prev.splice(k));
+    } else if (cur.field === 'km' && !cur.toks.some((t) => /^\d/.test(t.raw))) {
+      let k = prev.length;
+      while (k > 0 && isKmWord(prev[k - 1])) k--;
+      if (k < prev.length) cur.toks.unshift(...prev.splice(k));
+    }
+  }
+  return runs;
 }
 
 function stripFiller(list, field) {
@@ -217,30 +255,42 @@ function buildPhone(list) {
 function buildPlate(list) {
   const parts = list.map((t) => (/^\d+$/.test(t.raw) ? t.raw : (LETTER_NAMES[t.n] ?? t.raw.toUpperCase()))).join('');
   const p = toLatin(parts).toUpperCase().replace(/[^A-ZČĆŠĐŽ0-9]/g, '');
-  const m = p.match(/^([A-ZČĆŠĐŽ]{2})(\d{3,5})([A-ZČĆŠĐŽ]{1,2})$/);
+  let m = p.match(/^([A-ZČĆŠĐŽ]{2})(\d{3,5})([A-ZČĆŠĐŽ]{1,2})$/);
+  if (!m) m = p.match(/^U([A-ZČĆŠĐŽ]{2})(\d{3,5})([A-ZČĆŠĐŽ]{1,2})$/);   // "promeni tablice u SD 123 AB"
   return m ? `${m[1]} ${m[2]}-${m[3]}` : p;
+}
+
+// "245 hiljada" / "245.000" / "245 000" -> "245000"
+function buildKm(list) {
+  let n = 0;
+  let prevNum = false;
+  for (const t of list) {
+    if (THOUSAND.has(t.n)) { n = (n || 1) * 1000; prevNum = false; continue; }
+    const d = t.raw.replace(/\./g, '');
+    if (!/^\d+$/.test(d)) continue;
+    n = prevNum && d.length === 3 ? n * 1000 + Number(d) : n + Number(d);
+    prevNum = true;
+  }
+  return n ? String(n) : '';
 }
 
 /**
  * Iz izgovorene rečenice izvuci podatke o vozilu.
- * Vraća { owner, phone, car, year, plate, work } – prazna polja su ''.
+ * Vraća { owner, phone, car, year, plate, work, km } – prazna polja su ''.
+ * guess=false: bez pogađanja polja kad nema ključne reči (za izmene postojećeg vozila).
  */
-export function parseVehicle(text) {
-  const { seg, order } = segment(tokens(text));
+export function parseVehicle(text, guess = true) {
+  const runs = borrowBackwards(segment(tokens(text), guess));
+  const seg = { owner: [], car: [], year: [], phone: [], plate: [], work: [], km: [] };
+  for (const r of runs) seg[r.field].push(...r.toks);
+  const hasYearWord = runs.some((r) => r.field === 'year');
 
-  // Godište: prvo u delu posle "godište", pa poslednji broj sa 4 cifre u autu ispred "godište".
+  // Godište: u delu posle (ili ispred) reči "godište".
   let year = '';
   const yi = seg.year.findIndex((t) => isYear(t.raw));
-  if (yi >= 0) {
-    year = seg.year[yi].raw.replace('.', '');
-    seg.year.splice(yi, 1);
-  } else {
-    const carBeforeYear = order.indexOf('year') > order.indexOf('car');
-    const pool = carBeforeYear || order.includes('year') ? seg.car : [];
-    for (let k = pool.length - 1; k >= 0; k--) if (isYear(pool[k].raw)) { year = pool[k].raw.replace('.', ''); pool.splice(k, 1); break; }
-  }
+  if (yi >= 0) { year = seg.year[yi].raw.replace('.', ''); seg.year.splice(yi, 1); }
   // Bez reči "godište": poslednji broj 19xx/20xx u autu, ako ispred ima bar 2 reči ("Golf 7 2015", ne "Peugeot 2008").
-  if (!year && !order.includes('year')) {
+  if (!year && !hasYearWord) {
     for (let k = seg.car.length - 1; k >= 2; k--) if (isYear(seg.car[k].raw)) { year = seg.car[k].raw.replace('.', ''); seg.car.splice(k, 1); break; }
   }
   // Ostatak iza "godište" ("2005 godište 1.6 HDi") vraćamo u auto.
@@ -251,8 +301,35 @@ export function parseVehicle(text) {
   const car = buildCar(stripFiller(seg.car, 'car'));
   const phone = buildPhone(stripFiller(seg.phone, 'phone'));
   const plate = buildPlate(stripFiller(seg.plate, 'plate'));
-  const workWords = stripFiller(seg.work, 'work').map((t) => t.raw);
-  const work = cap(workWords.join(' ').toLowerCase());
+  const work = cap(stripFiller(seg.work, 'work').map((t) => t.raw).join(' ').toLowerCase());
+  const km = buildKm(stripFiller(seg.km, 'km'));
 
-  return { owner, phone, car, year, plate, work };
+  return { owner, phone, car, year, plate, work, km };
+}
+
+// ---------- izmene postojećeg vozila glasom ----------
+const EDIT_VERBS = new Set(['promeni', 'promenis', 'izmeni', 'izmenis', 'ispravi', 'stavi', 'postavi', 'upisi', 'unesi', 'dodaj', 'ubaci', 'zameni', 'napisi', 'posalji']);
+const EDIT_FILLER = new Set(['mu', 'joj', 'mi', 'molim', 'te', 'novi', 'nova', 'novo', 'novu', 'novom']);
+const MSG_WORDS = new Set(['poruka', 'poruku', 'poruke', 'poruci', 'sms', 'tekst']);
+const PARTS_WORDS = new Set(['delovi', 'delove', 'deo', 'naruci', 'narudzbina', 'porudzbina', 'porudzbinu', 'narudzbinu']);
+const MSG_PREFIX = new Set(['za', 'vlasnika', 'vlasniku', 'vlasnici', 'musteriju', 'musteriji', 'klijentu', 'klijenta', 'glasi', 'sledeca', 'sledecu', 'su', 'potrebni', 'potrebno', 'treba']);
+
+/**
+ * Glasovna izmena u kartonu vozila. Vraća jedno od:
+ *  { type: 'message', text }  – "poruka za vlasnika auto je gotov…"
+ *  { type: 'parts', text }    – "delovi set kvačila i zamajac"
+ *  { type: 'fields', fields } – "promeni tablice SD 123 AB", "telefon 064…", "kilometraža 245 hiljada"
+ */
+export function parseEdit(text) {
+  const words = toLatin(text).trim().split(/\s+/).filter(Boolean);
+  const norm = words.map((w) => normalize(w).replace(/\s+/g, ''));
+  let k = 0;
+  while (k < words.length && (EDIT_VERBS.has(norm[k]) || EDIT_FILLER.has(norm[k]))) k++;
+  if (MSG_WORDS.has(norm[k]) || PARTS_WORDS.has(norm[k])) {
+    const type = MSG_WORDS.has(norm[k]) ? 'message' : 'parts';
+    k++;
+    while (k < words.length && MSG_PREFIX.has(norm[k])) k++;
+    return { type, text: cap(words.slice(k).join(' ')) };
+  }
+  return { type: 'fields', fields: parseVehicle(words.slice(k).join(' '), false) };
 }

@@ -13,7 +13,7 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { get, set, del, keys } from 'idb-keyval';
 import { search, searchBest, intlPhone, toLatin } from './search.js';
-import { parseVehicle, isAddCommand } from './voiceAdd.js';
+import { parseVehicle, parseEdit, isAddCommand } from './voiceAdd.js';
 
 const isNative = Capacitor.isNativePlatform();
 const $ = (s) => document.querySelector(s);
@@ -457,7 +457,15 @@ async function openVehicle(id) {
     <div class="owner" style="font-size:26px">${esc(v.owner)}</div>
     <div class="car" style="margin:4px 0 2px">${esc(v.car)}${v.year ? ' · ' + esc(v.year) : ''} ${v.plate ? `<span class="plate" style="vertical-align:middle;margin-left:4px"><span>${esc(v.plate)}</span></span>` : ''}</div>
     <div class="sub">${esc(v.phone || 'nema broja')}</div>
-    ${v.work ? `<div class="box" style="margin:0 0 12px"><div class="kv"><span>Posao / kvar</span><span><b>${esc(v.work)}</b></span></div></div>` : ''}
+    ${v.work || v.km ? `<div class="box" style="margin:0 0 12px">
+      ${v.km ? `<div class="kv"><span>Kilometraža</span><span><b>${esc(fmtKm(v.km))}</b></span></div>` : ''}
+      ${v.work ? `<div class="kv"><span>Posao / kvar</span><span><b>${esc(v.work)}</b></span></div>` : ''}
+    </div>` : ''}
+    <div class="grid2" style="margin-bottom:8px">
+      <button class="btn light small" data-a="edit">Izmeni podatke</button>
+      <button class="btn dark small" data-a="voice">${ICON.mic} Izmeni glasom</button>
+    </div>
+    <div id="v-heard"></div>
 
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
@@ -483,12 +491,38 @@ async function openVehicle(id) {
   </div>`;
   $('#sheet').hidden = false;
   $('#sheet').dataset.id = id;
+  delete $('#sheet').dataset.edit;
+}
+
+// Glasovna izmena iz kartona: poruka vlasniku, delovi, ili bilo koje polje.
+async function voiceEdit(v) {
+  const variants = await listen('Npr. „poruka za vlasnika …", „tablice SD 123 AB", „telefon …", „kilometraža …"');
+  if (!variants || !variants.length || $('#sheet').dataset.id !== v.id) return;
+  const first = parseEdit(variants[0]);
+  if (first.type === 'message' || first.type === 'parts') {
+    const el = $(first.type === 'message' ? '#done' : '#parts');
+    el.value = first.type === 'message' ? first.text : partsMsg(v) + first.text;
+    el.classList.add('voiced');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('#v-heard').innerHTML = `<div class="heard" style="margin:0 2px 10px">Čuo sam: <b>${esc(variants[0])}</b></div>`;
+    toast(first.type === 'message' ? 'Poruka upisana – proveri pa pošalji SMS ili Viber' : 'Delovi upisani – proveri pa pošalji');
+    return;
+  }
+  const p = bestParse(variants, true);
+  if (!ADD_FIELDS.some((k) => p[k])) {
+    $('#v-heard').innerHTML = `<div class="heard" style="margin:0 2px 10px">Čuo sam: <b>${esc(variants[0])}</b></div>`;
+    toast('Nisam razumeo šta da promenim. Reci npr. „tablice …", „telefon …", „poruka za vlasnika …"', 4500);
+    return;
+  }
+  openAdd(p, v);   // forma za izmenu sa označenim promenama – čuva se tek na „Sačuvaj"
 }
 
 async function vehicleAction(a) {
   const id = $('#sheet').dataset.id;
   const v = S.vehicles.find((x) => x.id === id);
   if (!v) return;
+  if (a === 'edit') return openAdd(null, v);
+  if (a === 'voice') return voiceEdit(v);
   const done = $('#done')?.value || '';
   const parts = $('#parts')?.value || '';
   if (a === 'call') return openUrl(urls.call(v.phone), 'Poziv');
@@ -519,40 +553,51 @@ async function vehicleAction(a) {
   }
 }
 
-function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; }
+function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; delete $('#sheet').dataset.edit; }
 
-const ADD_FIELDS = ['owner', 'phone', 'car', 'year', 'plate', 'work'];
+const ADD_FIELDS = ['owner', 'phone', 'car', 'year', 'plate', 'km', 'work'];
 
 // Od više varijanti prepoznatog govora uzmi onu iz koje se popuni najviše polja.
-function bestParse(variants) {
+// editing=true: bez pogađanja polja ("tablice SD 123 AB", "telefon …").
+function bestParse(variants, editing = false) {
   let best = null;
   for (const t of variants) {
-    const p = parseVehicle(t);
+    const r = editing ? parseEdit(t) : null;
+    const p = editing ? (r.type === 'fields' ? r.fields : {}) : parseVehicle(t);
     const n = ADD_FIELDS.filter((k) => p[k]).length;
     if (!best || n > best.n) best = { n, p, text: t };
   }
   return { ...best.p, heard: best.text };
 }
 
-function openAdd(pre = null) {
+const fmtKm = (km) => (km ? Number(String(km).replace(/\D/g, '')).toLocaleString('sr-RS') + ' km' : '');
+
+// Forma za novo vozilo, ili za izmenu postojećeg (edit = vozilo).
+function openAdd(pre = null, edit = null) {
+  const v = edit || {};
+  const val = (k) => esc(v[k] ?? '');
   $('#sheet').innerHTML = `<div class="sheet">
-    <button class="close" data-close>Zatvori</button>
-    <h1 style="font-size:28px">Novo vozilo</h1>
-    <button class="btn dark small" id="f-voice" style="margin-top:12px">${ICON.mic} Popuni glasom</button>
-    <div class="sub" style="margin:6px 0 0">Reci npr. „vlasnik Marko Marković, auto Pežo 206 1.6 HDi, godište 2005, treba popravka alternatora". Možeš dodati i „telefon …" i „tablice …".</div>
+    <button class="close" ${edit ? `data-open="${esc(edit.id)}"` : 'data-close'}>${edit ? 'Nazad' : 'Zatvori'}</button>
+    <h1 style="font-size:28px">${edit ? 'Izmeni vozilo' : 'Novo vozilo'}</h1>
+    <button class="btn dark small" id="f-voice" style="margin-top:12px">${ICON.mic} ${edit ? 'Izmeni glasom' : 'Popuni glasom'}</button>
+    <div class="sub" style="margin:6px 0 0">${edit
+      ? 'Reci npr. „tablice SD 123 AB", „telefon 064 …", „kilometraža 245 hiljada" ili „ime Marko Petrović".'
+      : 'Reci npr. „vlasnik Marko Marković, auto Pežo 206 1.6 HDi, godište 2005, prešao 245 hiljada, treba popravka alternatora". Možeš dodati i „telefon …" i „tablice …".'}</div>
     <div id="f-heard"></div>
-    <label class="label" for="f-owner">Ime i prezime vlasnika</label><input class="field" id="f-owner" autocomplete="off">
-    <label class="label" for="f-phone">Telefon</label><input class="field" id="f-phone" inputmode="tel">
-    <label class="label" for="f-car">Auto (marka i model)</label><input class="field" id="f-car" placeholder="npr. Opel Astra J 1.7 CDTI" autocomplete="off">
+    <label class="label" for="f-owner">Ime i prezime vlasnika</label><input class="field" id="f-owner" autocomplete="off" value="${val('owner')}">
+    <label class="label" for="f-phone">Telefon</label><input class="field" id="f-phone" inputmode="tel" value="${val('phone')}">
+    <label class="label" for="f-car">Auto (marka i model)</label><input class="field" id="f-car" placeholder="npr. Opel Astra J 1.7 CDTI" autocomplete="off" value="${val('car')}">
     <div class="grid2">
-      <div><label class="label" for="f-year">Godište</label><input class="field" id="f-year" inputmode="numeric"></div>
-      <div><label class="label" for="f-plate">Tablica</label><input class="field" id="f-plate" autocomplete="off" style="text-transform:uppercase"></div>
+      <div><label class="label" for="f-year">Godište</label><input class="field" id="f-year" inputmode="numeric" value="${val('year')}"></div>
+      <div><label class="label" for="f-plate">Tablica</label><input class="field" id="f-plate" autocomplete="off" style="text-transform:uppercase" value="${val('plate')}"></div>
     </div>
-    <label class="label" for="f-work">Posao / kvar</label><textarea class="field" id="f-work" rows="2" style="min-height:70px" placeholder="npr. popravka alternatora"></textarea>
+    <label class="label" for="f-km">Kilometraža (km)</label><input class="field" id="f-km" inputmode="numeric" placeholder="npr. 245000" value="${val('km')}">
+    <label class="label" for="f-work">Posao / kvar</label><textarea class="field" id="f-work" rows="2" style="min-height:70px" placeholder="npr. popravka alternatora">${val('work')}</textarea>
     <button class="btn" id="f-save" style="margin-top:16px">Sačuvaj</button>
   </div>`;
   $('#sheet').hidden = false;
   delete $('#sheet').dataset.id;
+  if (edit) $('#sheet').dataset.edit = edit.id; else delete $('#sheet').dataset.edit;
   if (pre) fillAdd(pre);
 }
 
@@ -566,20 +611,34 @@ function fillAdd(p) {
   }
   $('#f-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(p.heard)}</b></div>` +
     (filled.length ? '<div class="sub" style="margin:4px 2px 0">Proveri označena polja pa pritisni „Sačuvaj".</div>'
-      : '<div class="sub" style="margin:4px 2px 0">Nisam prepoznao polja. Koristi reči „vlasnik", „auto", „godište", „treba".</div>');
+      : '<div class="sub" style="margin:4px 2px 0">Nisam prepoznao polja. Koristi reči „vlasnik", „auto", „godište", „prešao", „tablice", „telefon", „treba".</div>');
 }
 
 async function voiceFillAdd() {
-  const variants = await listen('Vlasnik …, auto …, godište …, treba …');
+  const editing = !!$('#sheet').dataset.edit;
+  const variants = await listen(editing ? 'Npr. „tablice …", „telefon …", „kilometraža …"' : 'Vlasnik …, auto …, godište …, treba …');
   if (!variants || !variants.length || $('#sheet').hidden || !$('#f-owner')) return;
-  fillAdd(bestParse(variants));
+  fillAdd(bestParse(variants, editing));
 }
 
 async function saveAdd() {
   const val = (id) => $(id).value.trim();
-  const v = { id: 'v' + Date.now(), owner: val('#f-owner'), phone: val('#f-phone'), car: val('#f-car'), year: val('#f-year'), plate: val('#f-plate').toUpperCase(), work: val('#f-work') };
-  if (!v.owner || !v.car) { toast('Upiši bar ime vlasnika i auto'); return; }
-  S.vehicles.push(v);
+  const data = {
+    owner: val('#f-owner'), phone: val('#f-phone'), car: val('#f-car'), year: val('#f-year'),
+    plate: val('#f-plate').toUpperCase(), km: val('#f-km').replace(/\D/g, ''), work: val('#f-work')
+  };
+  if (!data.owner || !data.car) { toast('Upiši bar ime vlasnika i auto'); return; }
+  const editId = $('#sheet').dataset.edit;
+  if (editId) {
+    const v = S.vehicles.find((x) => x.id === editId);
+    if (v) Object.assign(v, data);
+    await saveVehicles();
+    S.results = null;
+    render();
+    toast('Izmene sačuvane');
+    return openVehicle(editId);
+  }
+  S.vehicles.push({ id: 'v' + Date.now(), ...data });
   await saveVehicles();
   closeSheet();
   toast('Vozilo sačuvano');

@@ -13,6 +13,7 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { get, set, del, keys } from 'idb-keyval';
 import { search, searchBest, intlPhone, toLatin } from './search.js';
+import { parseVehicle, isAddCommand } from './voiceAdd.js';
 
 const isNative = Capacitor.isNativePlatform();
 const $ = (s) => document.querySelector(s);
@@ -46,7 +47,7 @@ const S = {
   query: '',
   heard: '',
   results: null,
-  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '' },
+  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3 },
   log: []
 };
 
@@ -100,7 +101,7 @@ const doneMsg = (v) => `Poštovani, vaš ${v.car}${v.plate ? ' (' + v.plate + ')
 const partsMsg = (v) => `${v.car}${v.year ? ', ' + v.year : ''}\nPotrebni delovi:\n- `;
 
 // ---------- glas ----------
-async function listen() {
+async function listen(prompt = 'Recite ime ili auto…') {
   if (!isNative) { toast('Glas radi samo u instaliranoj aplikaciji na telefonu'); return null; }
   try {
     const av = await SpeechRecognition.available();
@@ -108,8 +109,9 @@ async function listen() {
     let p = await SpeechRecognition.checkPermissions();
     if (p.speechRecognition !== 'granted') p = await SpeechRecognition.requestPermissions();
     if (p.speechRecognition !== 'granted') { toast('Potrebna je dozvola za mikrofon'); return null; }
+    if (S.settings.voiceMode !== 'popup') return await dictate(prompt);
     const r = await SpeechRecognition.start({
-      language: S.settings.lang, maxResults: 5, prompt: 'Recite ime ili auto…', partialResults: false, popup: true
+      language: S.settings.lang, maxResults: 5, prompt, partialResults: false, popup: true
     });
     return (r.matches || []).map(toLatin);
   } catch (e) {
@@ -119,9 +121,123 @@ async function listen() {
   }
 }
 
+// Duže slušanje: Google prekida posle ~1 s tišine, pa ga odmah ponovo pokrećemo i
+// spajamo delove, sve dok korisnik ne ćuti zadati broj sekundi ili ne pritisne "Gotovo".
+function dictate(prompt) {
+  return new Promise((resolve) => {
+    const pauseMs = (S.settings.pause || 3) * 1000;
+    const MAX_MS = 90000;
+    const started = Date.now();
+    const parts = [];             // završeni delovi (najbolja varijanta)
+    let lastAlts = [];            // sve varijante poslednjeg završenog dela
+    let cur = '';                 // deo koji se upravo sluša
+    let alts = [];
+    let lastVoice = Date.now();   // kad je poslednji put nešto izgovoreno
+    let lastEvent = 0;
+    let ending = 0;               // kad je Google prestao da sluša
+    let userStop = false;
+    let busy = false;
+    let finished = false;
+    let timer = null;
+    const handles = [];
+
+    const ov = $('#listen');
+    ov.innerHTML = `<div class="lpanel">
+      <div class="lhead"><span class="ldot"></span><b id="lstate">Slušam…</b></div>
+      <div class="lprompt">${esc(prompt)}</div>
+      <div class="ltext" id="ltext"><span class="lmuted">Počni da govoriš…</span></div>
+      <div class="lbar"><i id="lbar"></i></div>
+      <div class="grid2"><button class="btn light small" id="lcancel">Otkaži</button><button class="btn small" id="ldone">Gotovo</button></div>
+    </div>`;
+    ov.hidden = false;
+
+    const showText = () => {
+      const t = [...parts, cur].filter(Boolean).join(' ');
+      $('#ltext').innerHTML = t ? esc(t) : '<span class="lmuted">Počni da govoriš…</span>';
+    };
+    const commit = () => {
+      if (cur.trim()) { parts.push(cur.trim()); lastAlts = alts.length ? alts : [cur.trim()]; }
+      cur = ''; alts = [];
+    };
+    const startSeg = () => {
+      cur = ''; alts = [];
+      return SpeechRecognition.start({ language: S.settings.lang, maxResults: 5, partialResults: true, popup: false }).catch(() => {});
+    };
+    const finish = (cancelled) => {
+      if (finished) return;
+      finished = true;
+      clearInterval(timer);
+      SpeechRecognition.stop().catch(() => {});   // stop() u pluginu nikad ne vrati odgovor – ne čekamo ga
+      handles.forEach((h) => h.remove());
+      ov.hidden = true;
+      ov.innerHTML = '';
+      if (cancelled) return resolve(null);
+      commit();
+      if (!parts.length) return resolve(null);
+      resolve(parts.length === 1 ? lastAlts : [parts.join(' ')]);
+    };
+
+    $('#lcancel').onclick = () => finish(true);
+    $('#ldone').onclick = () => {
+      userStop = true;
+      $('#lstate').textContent = 'Završavam…';
+      SpeechRecognition.stop().catch(() => {});
+    };
+
+    const tick = async () => {
+      if (busy || finished) return;
+      busy = true;
+      try {
+        const now = Date.now();
+        const silent = now - lastVoice;
+        const hasText = parts.length || cur;
+        if (!userStop) {
+          $('#lstate').textContent = hasText && silent > 1000
+            ? `Čekam… završavam za ${Math.max(0, Math.ceil((pauseMs - silent) / 1000))} s`
+            : 'Slušam…';
+          $('#lbar').style.width = hasText && silent > 1000 ? Math.min(100, (silent / pauseMs) * 100) + '%' : '0%';
+        }
+        const { listening } = await SpeechRecognition.isListening();
+        if (finished) return;
+        if (listening) { ending = 0; return; }
+        if (!ending) ending = now;
+        // sačekaj konačan rezultat dela: 800 ms bez novih događaja, najviše 2,5 s
+        if (now - Math.max(ending, lastEvent) < 800 && now - ending < 2500) return;
+        commit();
+        if (userStop || now - lastVoice >= pauseMs || now - started > MAX_MS) return finish(false);
+        ending = 0;
+        await startSeg();
+      } catch (e) {
+        finish(false);
+      } finally {
+        busy = false;
+      }
+    };
+
+    (async () => {
+      handles.push(await SpeechRecognition.addListener('partialResults', (d) => {
+        const m = (d.matches || []).map(toLatin).filter(Boolean);
+        if (!m.length || finished) return;
+        cur = m[0]; alts = m;
+        lastVoice = lastEvent = Date.now();
+        showText();
+      }));
+      handles.push(await SpeechRecognition.addListener('listeningState', (d) => {
+        if (d.status === 'started') lastVoice = Date.now();
+      }));
+      if (finished) { handles.forEach((h) => h.remove()); return; }   // otkazano pre početka
+      await startSeg();
+      if (finished) { SpeechRecognition.stop().catch(() => {}); return; }
+      lastVoice = Date.now();
+      timer = setInterval(tick, 250);
+    })();
+  });
+}
+
 async function voiceSearch() {
-  const variants = await listen();
+  const variants = await listen('Recite ime ili auto, ili „ubaci novi auto…"');
   if (!variants || !variants.length) return;
+  if (variants.some(isAddCommand)) return openAdd(bestParse(variants));
   const best = searchBest(S.vehicles, variants);
   S.query = best.text;
   S.heard = best.text;
@@ -230,6 +346,7 @@ function vehicleCard(v) {
   return `<button class="card" data-open="${esc(v.id)}">
     <div class="row"><span class="owner">${esc(v.owner)}</span></div>
     <div class="row"><span class="car">${esc(v.car)}${v.year ? ' · ' + esc(v.year) : ''}</span>${v.plate ? `<span class="plate"><span>${esc(v.plate)}</span></span>` : ''}</div>
+    ${v.work ? `<div class="row"><span class="work">${esc(v.work)}</span></div>` : ''}
   </button>`;
 }
 
@@ -237,7 +354,7 @@ function viewPretraga() {
   const res = S.results ?? (S.query ? search(S.vehicles, S.query).results : null);
   return `
     <h1>Pretraga</h1>
-    <div class="sub">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića" ili „pozovi Marka".</div>
+    <div class="sub">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića", „pozovi Marka" ili „ubaci novi auto, vlasnik …, auto …, godište …, treba …".</div>
     <div class="searchrow">
       <label class="searchbox">${ICON.search}
         <input id="q" placeholder="Ime ili auto…" value="${esc(S.query)}" autocomplete="off">
@@ -271,6 +388,16 @@ function viewTestovi() {
     <div class="grid3">
       ${['sr-RS', 'hr-HR', 'bs-BA'].map((l) => `<button class="btn small ${s.lang === l ? 'dark' : 'light'}" data-lang="${l}">${l}</button>`).join('')}
     </div>
+    <label class="label">Slušanje</label>
+    <div class="grid2">
+      <button class="btn small ${s.voiceMode !== 'popup' ? 'dark' : 'light'}" data-vmode="long">Duže (čeka pauzu)</button>
+      <button class="btn small ${s.voiceMode === 'popup' ? 'dark' : 'light'}" data-vmode="popup">Google prozor</button>
+    </div>
+    ${s.voiceMode !== 'popup' ? `
+    <label class="label">Koliko tišine pre kraja</label>
+    <div class="grid3">
+      ${[2, 3, 5].map((n) => `<button class="btn small ${s.pause === n ? 'dark' : 'light'}" data-pause="${n}">${n} s</button>`).join('')}
+    </div>` : ''}
     <div class="box" id="voiceinfo"><div class="kv"><span>Stanje</span><span>pritisni „Proveri glas"</span></div></div>
     <div class="grid2" style="margin-top:8px">
       <button class="btn light small" id="vcheck">Proveri glas</button>
@@ -330,6 +457,7 @@ async function openVehicle(id) {
     <div class="owner" style="font-size:26px">${esc(v.owner)}</div>
     <div class="car" style="margin:4px 0 2px">${esc(v.car)}${v.year ? ' · ' + esc(v.year) : ''} ${v.plate ? `<span class="plate" style="vertical-align:middle;margin-left:4px"><span>${esc(v.plate)}</span></span>` : ''}</div>
     <div class="sub">${esc(v.phone || 'nema broja')}</div>
+    ${v.work ? `<div class="box" style="margin:0 0 12px"><div class="kv"><span>Posao / kvar</span><span><b>${esc(v.work)}</b></span></div></div>` : ''}
 
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
@@ -393,10 +521,26 @@ async function vehicleAction(a) {
 
 function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; }
 
-function openAdd() {
+const ADD_FIELDS = ['owner', 'phone', 'car', 'year', 'plate', 'work'];
+
+// Od više varijanti prepoznatog govora uzmi onu iz koje se popuni najviše polja.
+function bestParse(variants) {
+  let best = null;
+  for (const t of variants) {
+    const p = parseVehicle(t);
+    const n = ADD_FIELDS.filter((k) => p[k]).length;
+    if (!best || n > best.n) best = { n, p, text: t };
+  }
+  return { ...best.p, heard: best.text };
+}
+
+function openAdd(pre = null) {
   $('#sheet').innerHTML = `<div class="sheet">
     <button class="close" data-close>Zatvori</button>
     <h1 style="font-size:28px">Novo vozilo</h1>
+    <button class="btn dark small" id="f-voice" style="margin-top:12px">${ICON.mic} Popuni glasom</button>
+    <div class="sub" style="margin:6px 0 0">Reci npr. „vlasnik Marko Marković, auto Pežo 206 1.6 HDi, godište 2005, treba popravka alternatora". Možeš dodati i „telefon …" i „tablice …".</div>
+    <div id="f-heard"></div>
     <label class="label" for="f-owner">Ime i prezime vlasnika</label><input class="field" id="f-owner" autocomplete="off">
     <label class="label" for="f-phone">Telefon</label><input class="field" id="f-phone" inputmode="tel">
     <label class="label" for="f-car">Auto (marka i model)</label><input class="field" id="f-car" placeholder="npr. Opel Astra J 1.7 CDTI" autocomplete="off">
@@ -404,15 +548,36 @@ function openAdd() {
       <div><label class="label" for="f-year">Godište</label><input class="field" id="f-year" inputmode="numeric"></div>
       <div><label class="label" for="f-plate">Tablica</label><input class="field" id="f-plate" autocomplete="off" style="text-transform:uppercase"></div>
     </div>
+    <label class="label" for="f-work">Posao / kvar</label><textarea class="field" id="f-work" rows="2" style="min-height:70px" placeholder="npr. popravka alternatora"></textarea>
     <button class="btn" id="f-save" style="margin-top:16px">Sačuvaj</button>
   </div>`;
   $('#sheet').hidden = false;
   delete $('#sheet').dataset.id;
+  if (pre) fillAdd(pre);
+}
+
+// Upiši ono što je prepoznato; polja koja glas nije našao ostaju kakva su.
+function fillAdd(p) {
+  const filled = [];
+  for (const k of ADD_FIELDS) {
+    const el = $('#f-' + k);
+    el.classList.remove('voiced');
+    if (p[k]) { el.value = p[k]; el.classList.add('voiced'); filled.push(k); }
+  }
+  $('#f-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(p.heard)}</b></div>` +
+    (filled.length ? '<div class="sub" style="margin:4px 2px 0">Proveri označena polja pa pritisni „Sačuvaj".</div>'
+      : '<div class="sub" style="margin:4px 2px 0">Nisam prepoznao polja. Koristi reči „vlasnik", „auto", „godište", „treba".</div>');
+}
+
+async function voiceFillAdd() {
+  const variants = await listen('Vlasnik …, auto …, godište …, treba …');
+  if (!variants || !variants.length || $('#sheet').hidden || !$('#f-owner')) return;
+  fillAdd(bestParse(variants));
 }
 
 async function saveAdd() {
   const val = (id) => $(id).value.trim();
-  const v = { id: 'v' + Date.now(), owner: val('#f-owner'), phone: val('#f-phone'), car: val('#f-car'), year: val('#f-year'), plate: val('#f-plate').toUpperCase() };
+  const v = { id: 'v' + Date.now(), owner: val('#f-owner'), phone: val('#f-phone'), car: val('#f-car'), year: val('#f-year'), plate: val('#f-plate').toUpperCase(), work: val('#f-work') };
   if (!v.owner || !v.car) { toast('Upiši bar ime vlasnika i auto'); return; }
   S.vehicles.push(v);
   await saveVehicles();
@@ -478,7 +643,10 @@ document.addEventListener('click', (e) => {
   if (t.id === 'mic') return voiceSearch();
   if (t.id === 'add') return openAdd();
   if (t.id === 'f-save') return saveAdd();
+  if (t.id === 'f-voice') return voiceFillAdd();
   if (t.dataset.lang) { S.settings.lang = t.dataset.lang; saveSettings(); return render(); }
+  if (t.dataset.vmode) { S.settings.voiceMode = t.dataset.vmode; saveSettings(); return render(); }
+  if (t.dataset.pause) { S.settings.pause = Number(t.dataset.pause); saveSettings(); return render(); }
   if (t.dataset.vplus) { S.settings.viberPlus = t.dataset.vplus === '1'; saveSettings(); return render(); }
   if (t.id === 'vcheck') return voiceCheck();
   if (t.id === 'vtry') return voiceTry();

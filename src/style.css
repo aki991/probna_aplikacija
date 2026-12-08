@@ -70,3 +70,19 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 
 #toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--bottom) + 80px); background: var(--ink); color: #fff; padding: 14px 16px; border-radius: 12px; font-size: 15px; z-index: 20; }
 #toast[hidden] { display: none; }
+
+.work { font-size: 14px; color: var(--accent); font-weight: 600; }
+.field.voiced { border-color: var(--ok); background: #F0FDF4; }
+
+/* duže slušanje glasa */
+#listen { position: fixed; inset: 0; background: rgba(23,24,26,.55); display: flex; align-items: flex-end; z-index: 15; }
+#listen[hidden] { display: none; }
+.lpanel { background: var(--bg); width: 100%; border-radius: 20px 20px 0 0; padding: 18px 16px calc(var(--bottom) + 20px); }
+.lhead { display: flex; align-items: center; gap: 10px; font-size: 20px; }
+.ldot { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); animation: lpulse 1.1s ease-in-out infinite; }
+@keyframes lpulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.5); opacity: .5; } }
+.lprompt { color: var(--muted); font-size: 14px; margin: 4px 0 10px; }
+.ltext { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; min-height: 96px; font-size: 18px; line-height: 1.4; }
+.lmuted { color: var(--muted); }
+.lbar { height: 4px; background: var(--line); border-radius: 2px; margin: 10px 0 12px; overflow: hidden; }
+.lbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }

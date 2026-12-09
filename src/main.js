@@ -12,11 +12,13 @@ import { AppLauncher } from '@capacitor/app-launcher';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
+import { Device } from '@capacitor/device';
 import { get, set, del, keys } from 'idb-keyval';
 import { search, searchBest, intlPhone, toLatin, normalize } from './search.js';
 import { parseVehicle, parseEdit, isAddCommand, parseHistory, isHistoryCommand, parseDateText, fmtDate } from './voiceAdd.js';
 import { STATUSES, statusLabel, inShop, statusOrder, billOf, billTotals, itemSum, fmtMoney, owes, parseItem,
   DEFAULT_INTERVALS, serviceStatus, reminderText, VIA, supplierUrl } from './shop.js';
+import { deviceCode, verifyActivation } from './license.js';
 import { importCatalog, offersFor, priceOf, modelStats, groupedParts, searchCatalog, modelsOfItem, fmtRsd, fmtDay, srcLabel } from './parts.js';
 
 const isNative = Capacitor.isNativePlatform();
@@ -58,6 +60,7 @@ const S = {
   heard: '',
   results: null,
   catalog: null,
+  lic: { dev: '', ok: false, active: false },
   pquery: '',
   pick: null,
   pickFrom: 'veh',
@@ -73,6 +76,66 @@ async function load() {
   S.settings = { ...S.settings, ...saved, intervals: { ...DEFAULT_INTERVALS, ...(saved.intervals || {}) }, suppliers: saved.suppliers || [] };
   if (!(await get('vehicles'))) await set('vehicles', S.vehicles);
   S.catalog = (await get('catalog')) || null;
+  await initLicense();
+}
+
+// ---------- licenca (aktivacioni kod vezan za telefon) ----------
+async function rawDeviceId() {
+  if (isNative) return (await Device.getId()).identifier;
+  let id = localStorage.getItem('radionica-web-id');
+  if (!id) { id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join(''); localStorage.setItem('radionica-web-id', id); }
+  return id;
+}
+async function initLicense() {
+  // u pregledaču (lokalni pregled) aktivacija se ne traži, osim za probu
+  const required = isNative || localStorage.getItem('forceLicense') === '1';
+  try {
+    const dev = await deviceCode(await rawDeviceId());
+    const saved = await get('license');
+    const active = !!(saved && saved.dev === dev && (await verifyActivation(dev, saved.code)));
+    S.lic = { dev, active, ok: active || !required };
+  } catch (e) {
+    // npr. pregledač bez šifrovanja (http preko mreže): tada nema provere
+    S.lic = { dev: '—', active: false, ok: !required };
+  }
+}
+function viewAktivacija() {
+  return `
+    <h1>Aktivacija</h1>
+    <div class="sub">Aplikacija radi samo na telefonu za koji je aktivirana. Pošalji kod ovog telefona prodavcu, a on ti vraća aktivacioni kod.</div>
+    <div class="box">
+      <div class="label" style="margin-top:0">Kod ovog telefona</div>
+      <div class="devcode">${esc(S.lic.dev)}</div>
+      <div class="grid2" style="margin-top:10px">
+        <button class="btn viber small" id="lic-share">${ICON.share} Pošalji kod</button>
+        <button class="btn light small" id="lic-copy">Kopiraj</button>
+      </div>
+    </div>
+    <label class="label" for="lic-code">Aktivacioni kod (nalepi ceo kod koji si dobio)</label>
+    <textarea class="field" id="lic-code" rows="3" placeholder="R1-…" autocomplete="off" spellcheck="false"></textarea>
+    <button class="btn" id="lic-go" style="margin-top:10px">Aktiviraj</button>`;
+}
+async function activateLicense() {
+  const code = ($('#lic-code').value || '').trim();
+  if (!code) { toast('Nalepi aktivacioni kod'); return; }
+  if (!(await verifyActivation(S.lic.dev, code))) { toast('Kod ne odgovara ovom telefonu. Proveri da si nalepio ceo kod.', 4500); return; }
+  await set('license', { dev: S.lic.dev, code: code.replace(/\s+/g, ''), at: new Date().toISOString() });
+  S.lic = { ...S.lic, active: true, ok: true };
+  toast('Aplikacija je aktivirana');
+  render();
+}
+async function shareDeviceCode() {
+  const text = `Kod mog telefona za aplikaciju Radionica: ${S.lic.dev}`;
+  try {
+    if (isNative) await Share.share({ text, dialogTitle: 'Pošalji kod telefona' });
+    else { await navigator.clipboard.writeText(S.lic.dev); toast('Kod je kopiran'); }
+  } catch (e) {
+    if (!/cancel/i.test(String(e.message || e))) toast('Slanje nije uspelo – prepiši kod ručno');
+  }
+}
+async function copyDeviceCode() {
+  try { await navigator.clipboard.writeText(S.lic.dev); toast('Kod je kopiran: ' + S.lic.dev); }
+  catch { toast('Kopiranje nije uspelo – prepiši kod: ' + S.lic.dev, 4000); }
 }
 const saveVehicles = () => set('vehicles', S.vehicles);
 const saveSettings = () => set('settings', S.settings);
@@ -525,11 +588,14 @@ function viewTestovi() {
 
     <h2>Dnevnik testova</h2>
     <div class="box">${S.log.length ? S.log.map((l) => `<div class="kv"><span>${esc(l)}</span></div>`).join('') : '<div class="sub" style="margin:0">Još nema testova.</div>'}</div>
-    <div class="sub" style="margin-top:14px">Radionica probna v0.1 · ${isNative ? 'Android aplikacija' : 'pregledač'}</div>`;
+    <div class="sub" style="margin-top:14px">Radionica probna v0.1 · ${isNative ? 'Android aplikacija' : 'pregledač'}<br>
+      Licenca: ${S.lic.active ? 'aktivirana' : isNative ? 'nije aktivirana' : 'pregledač – bez aktivacije'} · kod telefona ${esc(S.lic.dev)}</div>`;
 }
 
 function render() {
   document.body.classList.toggle('nohints', S.settings.hints === false);
+  $('#tabs').hidden = !S.lic.ok;
+  if (!S.lic.ok) { $('#screen').innerHTML = viewAktivacija(); return; }
   const views = { pretraga: viewPretraga, vozila: viewVozila, delovi: viewDelovi, testovi: viewTestovi };
   $('#screen').innerHTML = views[S.tab]();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
@@ -1497,6 +1563,10 @@ async function addPartToVehicle(itemId, offerId = '') {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
   if (!t) { if (e.target.id === 'sheet') closeSheet(); return; }
+  if (t.id === 'lic-go') return activateLicense();
+  if (t.id === 'lic-share') return shareDeviceCode();
+  if (t.id === 'lic-copy') return copyDeviceCode();
+  if (!S.lic.ok) return;
   if (t.dataset.tab) { if (t.dataset.tab === 'testovi' && S.tab !== 'testovi') S.prevTab = S.tab; S.tab = t.dataset.tab; closeSheet(); render(); $('#screen').scrollTop = 0; return; }
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();

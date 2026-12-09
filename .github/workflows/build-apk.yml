@@ -36,18 +36,18 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk ../radionica-probna.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../majstor-canko.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: radionica-probna-apk
-          path: radionica-probna.apk
+          name: majstor-canko-apk
+          path: majstor-canko.apk
 
       - name: Objavi za preuzimanje sa telefona
         uses: softprops/action-gh-release@v2
         with:
           tag_name: probna-${{ github.run_number }}
-          name: Radionica probna ${{ github.run_number }}
-          body: Probna verzija. Otvori ovu stranicu na telefonu i preuzmi radionica-probna.apk.
+          name: Majstor Čanko ${{ github.run_number }}
+          body: Probna verzija. Otvori ovu stranicu na telefonu i preuzmi majstor-canko.apk.
           make_latest: true
-          files: radionica-probna.apk
+          files: majstor-canko.apk

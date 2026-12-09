@@ -67,7 +67,7 @@ const S = {
   pick: null,
   pickFrom: 'veh',
   pkquery: '',
-  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3, hints: true, partPrice: 'mp', markup: 20, shopName: '', suppliers: [], intervals: { ...DEFAULT_INTERVALS } },
+  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3, hints: true, fabSide: 'right', partPrice: 'mp', markup: 20, shopName: '', suppliers: [], intervals: { ...DEFAULT_INTERVALS }, ownerTpls: null, partsTpls: null },
   log: []
 };
 
@@ -76,6 +76,8 @@ async function load() {
   S.vehicles = (await get('vehicles')) || SEED;
   const saved = (await get('settings')) || {};
   S.settings = { ...S.settings, ...saved, intervals: { ...DEFAULT_INTERVALS, ...(saved.intervals || {}) }, suppliers: saved.suppliers || [] };
+  if (!Array.isArray(S.settings.ownerTpls) || !S.settings.ownerTpls.length) S.settings.ownerTpls = DEFAULT_OWNER_TPLS.map((x) => ({ ...x }));
+  if (!Array.isArray(S.settings.partsTpls) || !S.settings.partsTpls.length) S.settings.partsTpls = DEFAULT_PARTS_TPLS.map((x) => ({ ...x }));
   if (!(await get('vehicles'))) await set('vehicles', S.vehicles);
   S.catalog = (await get('catalog')) || null;
   S.debts = (await get('debts')) || [];
@@ -104,6 +106,7 @@ async function initLicense() {
 }
 function viewAktivacija() {
   return `
+    <div class="brand"><img src="/logo.svg" alt=""><span>Majstor Čanko</span></div>
     <h1>Aktivacija</h1>
     <div class="sub">Aplikacija radi samo na telefonu za koji je aktivirana. Pošalji kod ovog telefona prodavcu, a on ti vraća aktivacioni kod.</div>
     <div class="box">
@@ -128,7 +131,7 @@ async function activateLicense() {
   render();
 }
 async function shareDeviceCode() {
-  const text = `Kod mog telefona za aplikaciju Radionica: ${S.lic.dev}`;
+  const text = `Kod mog telefona za aplikaciju Majstor Čanko: ${S.lic.dev}`;
   try {
     if (isNative) await Share.share({ text, dialogTitle: 'Pošalji kod telefona' });
     else { await navigator.clipboard.writeText(S.lic.dev); toast('Kod je kopiran'); }
@@ -180,26 +183,69 @@ const urls = {
 };
 
 const firstName = (owner) => String(owner || '').split(' ')[0];
-function doneMsg(v) {
+// Šabloni poruka. Polja u {zagradama} se zamene podacima vozila; red u kome su sva polja prazna se izostavi.
+const DEFAULT_OWNER_TPLS = [
+  { id: 'o1', name: 'Auto je gotov', text: 'Poštovani, vaš {auto} ({tablice}) je gotov.\nUrađeno: {urađeno}\n{stavke}\nUkupno: {ukupno}\nMožete doći po auto.\n{potpis}' },
+  { id: 'o2', name: 'Čekamo delove', text: 'Poštovani, za vaš {auto} ({tablice}) čekamo delove. Javićemo vam čim auto bude gotov.\n{potpis}' },
+  { id: 'o3', name: 'Ponuda', text: 'Poštovani, za vaš {auto} potrebno je: {urađeno}\n{stavke}\nUkupno: {ukupno}\nDa li da krenemo sa popravkom?\n{potpis}' }
+];
+const DEFAULT_PARTS_TPLS = [
+  { id: 'p1', name: 'Narudžbina', text: '{auto}, {godište}\nPotrebni delovi:\n{delovi}\n- ' },
+  { id: 'p2', name: 'Upit za cenu', text: 'Pozdrav, da li imate i po kojoj ceni, za {auto} {godište}:\n{delovi}\n- \nHvala!\n{potpis}' }
+];
+const TPL_VARS = [
+  { k: 'vlasnik', d: 'ime i prezime', kinds: ['owner', 'parts'] },
+  { k: 'ime', d: 'samo ime', kinds: ['owner'] },
+  { k: 'auto', d: 'marka i model', kinds: ['owner', 'parts'] },
+  { k: 'godište', d: 'godište', kinds: ['owner', 'parts'] },
+  { k: 'tablice', d: 'registracija', kinds: ['owner', 'parts'] },
+  { k: 'urađeno', d: 'posao / kvar', kinds: ['owner', 'parts'] },
+  { k: 'stavke', d: 'obračun sa cenama', kinds: ['owner'] },
+  { k: 'ukupno', d: 'ukupan iznos', kinds: ['owner'] },
+  { k: 'delovi', d: 'delovi iz kataloga', kinds: ['parts', 'owner'] },
+  { k: 'potpis', d: 'naziv radionice', kinds: ['owner', 'parts'] }
+];
+const tplKey = (k) => normalize(k).replace(/[^a-z]/g, '').replace(/^uradjeno$/, 'uradeno');
+
+function tplValues(v) {
   const last = sortedHistory(v)[0];
-  const work = v.work || (v.status === 'gotovo' && last ? last.text : '');
-  const items = billOf(v).items;
   const t = billTotals(v);
-  const lines = items.map((i) => `- ${i.name}${Number(i.qty) !== 1 ? ' ' + i.qty + ' x ' + fmtMoney(i.price) : ''}: ${fmtMoney(itemSum(i))}`).join('\n');
-  return `Poštovani, vaš ${v.car}${v.plate ? ' (' + v.plate + ')' : ''} je gotov.\nUrađeno: ${work}\n${lines ? lines + '\n' : ''}` +
-    `Ukupno: ${t.total ? fmtMoney(t.total) : ' din'}\nMožete doći po auto.${S.settings.shopName ? '\n' + S.settings.shopName : ''}`;
+  const items = billOf(v).items;
+  const parts = items.filter((i) => i.kind !== 'rad' && (i.sku || i.code));
+  const vals = {
+    vlasnik: v.owner || '', ime: firstName(v.owner), auto: v.car || '', godiste: v.year || '', tablice: v.plate || '',
+    uradeno: v.work || (v.status === 'gotovo' && last ? last.text : ''),
+    stavke: items.map((i) => `- ${i.name}${Number(i.qty) !== 1 ? ' ' + i.qty + ' x ' + fmtMoney(i.price) : ''}: ${fmtMoney(itemSum(i))}`).join('\n'),
+    ukupno: t.total ? fmtMoney(t.total) : ' din',
+    delovi: parts.map((i) => `- ${i.name}${i.sku && !String(i.name).includes(i.sku) ? ` (šifra ${i.sku})` : ''}${Number(i.qty) > 1 ? ` – ${i.qty} kom` : ''}`).join('\n'),
+    potpis: S.settings.shopName || '',
+    telefon: v.phone || ''
+  };
+  return vals;
 }
-// Poruka prodavnici: delovi dodati iz kataloga se sami upišu (naziv, šifra, količina).
-function partsMsg(v) {
-  const head = `${v.car}${v.year ? ', ' + v.year : ''}\nPotrebni delovi:\n`;
-  const parts = billOf(v).items.filter((i) => i.kind !== 'rad' && (i.sku || i.code));
-  const lines = parts.map((i) => {
-    const code = i.sku && !String(i.name).includes(i.sku) ? ` (šifra ${i.sku})` : '';
-    const qty = Number(i.qty) > 1 ? ` – ${i.qty} kom` : '';
-    return `- ${i.name}${code}${qty}`;
-  });
-  return head + (lines.length ? lines.join('\n') + '\n' : '') + '- ';
+
+function fillTpl(text, v) {
+  const vals = tplValues(v);
+  const out = [];
+  for (const line of String(text).split('\n')) {
+    const hasVar = /\{[^}]+\}/.test(line);
+    let empty = true;
+    const filled = line.replace(/\{([^}]+)\}/g, (m, k) => {
+      const key = tplKey(k);
+      if (!(key in vals)) return m;
+      if (String(vals[key]).trim()) empty = false;
+      return vals[key];
+    });
+    const stripped = line.replace(/\{[^}]+\}/g, '').replace(/[\s(),.:–-]/g, '');
+    if (hasVar && empty && !stripped) continue; // red sa samo praznim poljima
+    out.push(filled.replace(/\s*\(\s*\)/g, '').replace(/,\s*$/, '').replace(/ {2,}/g, ' '));
+  }
+  return out.join('\n');
 }
+
+const tplOf = (list, id) => list.find((x) => x.id === id) || list[0];
+const doneMsg = (v, id) => fillTpl(tplOf(S.settings.ownerTpls, id).text, v);
+const partsMsg = (v, id) => fillTpl(tplOf(S.settings.partsTpls, id).text, v);
 
 // ---------- glas ----------
 async function listen(prompt = 'Recite ime ili auto…') {
@@ -468,7 +514,6 @@ function viewPretraga() {
       <label class="searchbox">${ICON.search}
         <input id="q" placeholder="Ime ili auto…" value="${esc(S.query)}" autocomplete="off">
       </label>
-      <button class="mic" id="mic" aria-label="Pretraga glasom">${ICON.mic}</button>
     </div>
     ${S.heard ? `<div class="heard">Čuo sam: <b>${esc(S.heard)}</b></div>` : ''}
     <div class="list" id="results">
@@ -506,6 +551,7 @@ function viewTestovi() {
   const s = S.settings;
   return `
     <button class="back" data-tab="${S.prevTab || 'pretraga'}">← Nazad</button>
+    <div class="brand"><img src="/logo.svg" alt=""><span>Majstor Čanko</span></div>
     <h1>Podešavanja i testovi</h1>
     <div class="sub hint">Glas, rezervna kopija podataka i provera da li sve radi na telefonu.</div>
 
@@ -514,6 +560,12 @@ function viewTestovi() {
     <div class="grid2">
       <button class="btn small ${s.hints ? 'dark' : 'light'}" data-hints="1">Prikaži</button>
       <button class="btn small ${s.hints ? 'light' : 'dark'}" data-hints="0">Sakrij</button>
+    </div>
+
+    <label class="label">Dugme za govor (dole)</label>
+    <div class="grid2">
+      <button class="btn small ${s.fabSide === 'left' ? 'dark' : 'light'}" data-fabside="left">Levo</button>
+      <button class="btn small ${s.fabSide !== 'left' ? 'dark' : 'light'}" data-fabside="right">Desno</button>
     </div>
 
     <h2>Radionica</h2>
@@ -525,6 +577,15 @@ function viewTestovi() {
     ${s.partPrice === 'markup' ? `<label class="label" for="set-markup">Tvoj dodatak na nabavnu cenu (%)</label>
       <input class="field" id="set-markup" inputmode="numeric" value="${esc(s.markup)}">` : ''}
     <div class="sub hint" style="margin-top:8px">Važi za delove koje dodaš od sada. Cenu svakog dela možeš promeniti i ručno u obračunu.</div>
+
+    <h2>Šabloni poruka</h2>
+    <label class="label">Poruka vlasniku</label>
+    <div class="list" style="margin-top:0">${s.ownerTpls.map((t) => `<button class="card" data-tpledit="owner:${esc(t.id)}"><div class="row"><span class="owner" style="font-size:17px">${esc(t.name)}</span></div><div class="row"><span class="car tplprev">${esc(t.text.split('\n')[0])}</span></div></button>`).join('')}</div>
+    <button class="btn light small" data-tpladd="owner" style="margin-top:8px">${ICON.plus} Novi šablon za vlasnika</button>
+    <label class="label">Naručivanje delova</label>
+    <div class="list" style="margin-top:0">${s.partsTpls.map((t) => `<button class="card" data-tpledit="parts:${esc(t.id)}"><div class="row"><span class="owner" style="font-size:17px">${esc(t.name)}</span></div><div class="row"><span class="car tplprev">${esc(t.text.split('\n')[0])}</span></div></button>`).join('')}</div>
+    <button class="btn light small" data-tpladd="parts" style="margin-top:8px">${ICON.plus} Novi šablon za delove</button>
+    <button class="btn light small" id="tpl-reset" style="margin-top:8px">Vrati početne šablone</button>
 
     <h2>Firme za delove</h2>
     <div class="list" style="margin-top:0">${s.suppliers.map((f) => `<button class="card" data-supedit="${esc(f.id)}">
@@ -596,12 +657,13 @@ function viewTestovi() {
 
     <h2>Dnevnik testova</h2>
     <div class="box">${S.log.length ? S.log.map((l) => `<div class="kv"><span>${esc(l)}</span></div>`).join('') : '<div class="sub" style="margin:0">Još nema testova.</div>'}</div>
-    <div class="sub" style="margin-top:14px">Radionica probna v0.1 · ${isNative ? 'Android aplikacija' : 'pregledač'}<br>
+    <div class="sub" style="margin-top:14px">Majstor Čanko · probna verzija · ${isNative ? 'Android aplikacija' : 'pregledač'}<br>
       Licenca: ${S.lic.active ? 'aktivirana' : isNative ? 'nije aktivirana' : 'pregledač – bez aktivacije'} · kod telefona ${esc(S.lic.dev)}</div>`;
 }
 
 function render() {
   document.body.classList.toggle('nohints', S.settings.hints === false);
+  document.body.classList.toggle('fab-left', S.settings.fabSide === 'left');
   $('#tabs').hidden = !S.lic.ok;
   if (!S.lic.ok) { $('#screen').innerHTML = viewAktivacija(); return; }
   const views = { pretraga: viewPretraga, vozila: viewVozila, delovi: viewDelovi, testovi: viewTestovi, dugovanja: viewDugovanja };
@@ -625,7 +687,6 @@ async function openVehicle(id) {
     <div class="sub" style="margin-bottom:10px">${esc(v.phone || 'nema broja')}</div>
     <div class="vtools">
       <button class="iconbtn" data-a="edit">${ICON.pen}<span>Izmeni</span></button>
-      <button class="iconbtn dark" data-a="voice">${ICON.mic}<span>Glasom</span></button>
     </div>
     <div id="v-heard"></div>
     <div class="stchips">${STATUSES.map((x) => `<button class="stchip ${v.status === x.k ? 'on st-' + x.k : ''}" data-st="${x.k}">${x.label}</button>`).join('')}</div>
@@ -645,14 +706,16 @@ async function openVehicle(id) {
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
     <label class="label" for="done">Poruka vlasniku – šta je urađeno</label>
-    <textarea class="field" id="done" rows="4">${esc(doneMsg(v))}</textarea>
+    ${S.settings.ownerTpls.length > 1 ? `<div class="stchips tplchips">${S.settings.ownerTpls.map((t, i) => `<button class="stchip ${i === 0 ? 'on' : ''}" data-otpl="${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div>` : ''}
+    <textarea class="field" id="done" rows="5">${esc(doneMsg(v))}</textarea>
     <div class="grid2" style="margin-top:8px">
       <button class="btn" data-a="sms">${ICON.msg} SMS</button>
       <button class="btn viber" data-a="viber">Viber</button>
     </div>
 
     <label class="label" for="parts">Naruči delove</label>
-    <textarea class="field" id="parts" rows="3">${esc(partsMsg(v))}</textarea>
+    ${S.settings.partsTpls.length > 1 ? `<div class="stchips tplchips">${S.settings.partsTpls.map((t, i) => `<button class="stchip ${i === 0 ? 'on' : ''}" data-ptpl="${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div>` : ''}
+    <textarea class="field" id="parts" rows="4">${esc(partsMsg(v))}</textarea>
     ${sups.length ? `<div class="grid2" style="margin-top:8px">${sups.map((f) => `<button class="btn small via-${esc(f.via)}" data-sup="${esc(f.id)}">${ICON.cart} ${esc(f.name)}</button>`).join('')}</div>`
       : `<div class="sub hint" style="margin:8px 0 6px">Dodaj firme za delove (npr. Demax, Belcar) pa ćeš im slati poruku jednim klikom.</div>
          <button class="btn light small" id="sup-add">${ICON.plus} Dodaj firmu</button>`}
@@ -1725,6 +1788,118 @@ function debtFromVehicle(v) {
   });
 }
 
+// ---------- šabloni poruka (podešavanja) ----------
+function openTpl(kind, id = null) {
+  const list = kind === 'parts' ? S.settings.partsTpls : S.settings.ownerTpls;
+  const t = id ? list.find((x) => x.id === id) : null;
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="sheet">
+    <button class="close" data-close>Nazad</button>
+    <h1 style="font-size:28px">${t ? 'Izmeni šablon' : 'Novi šablon'}</h1>
+    <div class="sub">${kind === 'parts' ? 'Poruka za naručivanje delova' : 'Poruka vlasniku'}</div>
+    <label class="label" for="tpl-name">Naziv (vidi se kao dugme u kartonu)</label>
+    <input class="field" id="tpl-name" autocomplete="off" placeholder="${kind === 'parts' ? 'npr. Upit za cenu' : 'npr. Auto je gotov'}" value="${esc(t ? t.name : '')}">
+    <label class="label" for="tpl-text">Tekst poruke</label>
+    <textarea class="field" id="tpl-text" rows="7">${esc(t ? t.text : '')}</textarea>
+    <div class="sub hint" style="margin:8px 0 4px">Dodirni polje da ga ubaciš u tekst. Pri slanju se zameni podacima vozila; prazna polja se izostave.</div>
+    <div class="tplvars">${TPL_VARS.filter((x) => x.kinds.includes(kind)).map((x) => `<button class="stchip" data-tplvar="{${x.k}}">{${x.k}}<small>${esc(x.d)}</small></button>`).join('')}</div>
+    <button class="btn" id="tpl-save" style="margin-top:14px">Sačuvaj</button>
+    ${t && list.length > 1 ? '<button class="btn light small" id="tpl-del" style="margin-top:10px;color:#991B1B">Obriši šablon</button>' : ''}
+  </div>`;
+  sh.hidden = false;
+  for (const k of ['id', 'edit', 'part', 'model', 'pf', 'bveh', 'debt']) delete sh.dataset[k];
+  sh.dataset.tplkind = kind;
+  sh.dataset.tplid = t ? t.id : '';
+}
+
+async function saveTpl() {
+  const sh = $('#sheet');
+  const kind = sh.dataset.tplkind;
+  const name = $('#tpl-name').value.trim();
+  const text = $('#tpl-text').value;
+  if (!name || !text.trim()) { toast('Upiši naziv i tekst šablona'); return; }
+  const key = kind === 'parts' ? 'partsTpls' : 'ownerTpls';
+  const list = [...S.settings[key]];
+  const i = list.findIndex((x) => x.id === sh.dataset.tplid);
+  if (i >= 0) list[i] = { ...list[i], name, text };
+  else list.push({ id: 't' + Date.now(), name, text });
+  S.settings[key] = list;
+  await saveSettings();
+  toast('Šablon sačuvan');
+  closeSheet();
+  render();
+}
+
+async function deleteTpl() {
+  const sh = $('#sheet');
+  const key = sh.dataset.tplkind === 'parts' ? 'partsTpls' : 'ownerTpls';
+  if (!confirm('Obrisati ovaj šablon?')) return;
+  S.settings[key] = S.settings[key].filter((x) => x.id !== sh.dataset.tplid);
+  await saveSettings();
+  closeSheet();
+  render();
+}
+
+function insertTplVar(v) {
+  const ta = $('#tpl-text');
+  if (!ta) return;
+  const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a;
+  ta.value = ta.value.slice(0, a) + v + ta.value.slice(b);
+  ta.focus();
+  ta.setSelectionRange(a + v.length, a + v.length);
+}
+
+async function resetTpls() {
+  if (!confirm('Vratiti početne šablone? Tvoji šabloni biće zamenjeni.')) return;
+  S.settings.ownerTpls = DEFAULT_OWNER_TPLS.map((x) => ({ ...x }));
+  S.settings.partsTpls = DEFAULT_PARTS_TPLS.map((x) => ({ ...x }));
+  await saveSettings();
+  render();
+}
+
+// karton: izbor šablona iznad poruke
+function useTpl(kind, id) {
+  const v = S.vehicles.find((x) => x.id === $('#sheet').dataset.id);
+  if (!v) return;
+  const el = $(kind === 'parts' ? '#parts' : '#done');
+  el.value = kind === 'parts' ? partsMsg(v, id) : doneMsg(v, id);
+  el.classList.remove('voiced');
+  document.querySelectorAll(kind === 'parts' ? '[data-ptpl]' : '[data-otpl]').forEach((b) => b.classList.toggle('on', (b.dataset.ptpl || b.dataset.otpl) === id));
+}
+
+// ---------- dugme za govor dole (za palac) ----------
+function fabAction() {
+  if (!S.lic.ok) return null;
+  const sh = $('#sheet');
+  if (!sh.hidden) {
+    for (const sel of ['#f-voice', '#b-voice', '#h-voice', '#hl-voice']) {
+      const b = $(sel);
+      if (b) return () => b.click();
+    }
+    if ($('#pkq')) return () => voiceInto('#pkq', 'Reci broj alternatora, dela ili naziv');
+    const v = sh.dataset.id && $('#done') && S.vehicles.find((x) => x.id === sh.dataset.id);
+    if (v) return () => voiceEdit(v);
+    return null;
+  }
+  if (S.tab === 'pretraga') return () => voiceSearch();
+  if (S.tab === 'vozila') return () => { S.tab = 'pretraga'; render(); voiceSearch(); };
+  if (S.tab === 'delovi' && $('#pq')) return () => voiceInto('#pq', 'Reci broj alternatora, dela ili naziv');
+  return null;
+}
+function updateFab() {
+  const hide = !fabAction() || !$('#listen').hidden;
+  if ($('#fab').hidden !== hide) $('#fab').hidden = hide; // menja se samo kad treba (inače bi posmatrač vrteo u krug)
+}
+async function voiceInto(sel, prompt) {
+  const variants = await listen(prompt);
+  const el = $(sel);
+  if (!variants || !variants.length || !el) return;
+  el.value = variants[0];
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+new MutationObserver((list) => { if (list.some((m) => m.target.id !== 'fab')) updateFab(); })
+  .observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+
 // ---------- događaji ----------
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
@@ -1745,6 +1920,16 @@ document.addEventListener('click', (e) => {
   if (t.id === 'd-del') return deleteDebt();
   if (t.dataset.dmsg) return debtReminder(t.dataset.dmsg);
   if (t.dataset.dcall !== undefined) { const d = S.debts.find((x) => x.id === $('#sheet').dataset.debt); return d && openUrl(urls.call(d.phone), 'Poziv'); }
+  if (t.dataset.tpledit) { const [k, id] = t.dataset.tpledit.split(':'); return openTpl(k, id); }
+  if (t.dataset.tpladd) return openTpl(t.dataset.tpladd);
+  if (t.dataset.tplvar) return insertTplVar(t.dataset.tplvar);
+  if (t.id === 'tpl-save') return saveTpl();
+  if (t.id === 'tpl-del') return deleteTpl();
+  if (t.id === 'tpl-reset') return resetTpls();
+  if (t.dataset.otpl) return useTpl('owner', t.dataset.otpl);
+  if (t.dataset.ptpl) return useTpl('parts', t.dataset.ptpl);
+  if (t.id === 'fab') { const f = fabAction(); return f && f(); }
+  if (t.dataset.fabside) { S.settings.fabSide = t.dataset.fabside; saveSettings(); render(); return; }
   if (t.dataset.hints) { S.settings.hints = t.dataset.hints === '1'; saveSettings(); render(); return; }
   if (t.dataset.pmode) { S.settings.partPrice = t.dataset.pmode; saveSettings(); render(); return; }
   if (t.dataset.padd) {

@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Majstor Čanko</string>
-    <string name="title_activity_main">Majstor Čanko</string>
+    <string name="app_name">Majstor Canko</string>
+    <string name="title_activity_main">Majstor Canko</string>
     <string name="package_name">rs.amdigital.radionica.probna</string>
     <string name="custom_url_scheme">rs.amdigital.radionica.probna</string>
 </resources>

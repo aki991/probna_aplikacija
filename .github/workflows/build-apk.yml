@@ -47,7 +47,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: probna-${{ github.run_number }}
-          name: Majstor Čanko ${{ github.run_number }}
+          name: Majstor Canko ${{ github.run_number }}
           body: Probna verzija. Otvori ovu stranicu na telefonu i preuzmi majstor-canko.apk.
           make_latest: true
           files: majstor-canko.apk

@@ -106,7 +106,7 @@ async function initLicense() {
 }
 function viewAktivacija() {
   return `
-    <div class="brand"><img src="/logo.svg" alt=""><span>Majstor Čanko</span></div>
+    <div class="brand"><img src="/logo.svg" alt=""><span>Majstor Canko</span></div>
     <h1>Aktivacija</h1>
     <div class="sub">Aplikacija radi samo na telefonu za koji je aktivirana. Pošalji kod ovog telefona prodavcu, a on ti vraća aktivacioni kod.</div>
     <div class="box">
@@ -131,7 +131,7 @@ async function activateLicense() {
   render();
 }
 async function shareDeviceCode() {
-  const text = `Kod mog telefona za aplikaciju Majstor Čanko: ${S.lic.dev}`;
+  const text = `Kod mog telefona za aplikaciju Majstor Canko: ${S.lic.dev}`;
   try {
     if (isNative) await Share.share({ text, dialogTitle: 'Pošalji kod telefona' });
     else { await navigator.clipboard.writeText(S.lic.dev); toast('Kod je kopiran'); }
@@ -551,7 +551,7 @@ function viewTestovi() {
   const s = S.settings;
   return `
     <button class="back" data-tab="${S.prevTab || 'pretraga'}">← Nazad</button>
-    <div class="brand"><img src="/logo.svg" alt=""><span>Majstor Čanko</span></div>
+    <div class="brand"><img src="/logo.svg" alt=""><span>Majstor Canko</span></div>
     <h1>Podešavanja i testovi</h1>
     <div class="sub hint">Glas, rezervna kopija podataka i provera da li sve radi na telefonu.</div>
 
@@ -657,7 +657,7 @@ function viewTestovi() {
 
     <h2>Dnevnik testova</h2>
     <div class="box">${S.log.length ? S.log.map((l) => `<div class="kv"><span>${esc(l)}</span></div>`).join('') : '<div class="sub" style="margin:0">Još nema testova.</div>'}</div>
-    <div class="sub" style="margin-top:14px">Majstor Čanko · probna verzija · ${isNative ? 'Android aplikacija' : 'pregledač'}<br>
+    <div class="sub" style="margin-top:14px">Majstor Canko · probna verzija · ${isNative ? 'Android aplikacija' : 'pregledač'}<br>
       Licenca: ${S.lic.active ? 'aktivirana' : isNative ? 'nije aktivirana' : 'pregledač – bez aktivacije'} · kod telefona ${esc(S.lic.dev)}</div>`;
 }
 

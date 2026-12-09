@@ -1,6 +1,6 @@
 {
   "appId": "rs.amdigital.radionica.probna",
-  "appName": "Majstor Čanko",
+  "appName": "Majstor Canko",
   "webDir": "dist",
   "android": { "allowMixedContent": false }
 }

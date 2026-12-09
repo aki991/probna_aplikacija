@@ -86,3 +86,13 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 .lmuted { color: var(--muted); }
 .lbar { height: 4px; background: var(--line); border-radius: 2px; margin: 10px 0 12px; overflow: hidden; }
 .lbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }
+
+/* istorija radova */
+.hist { display: flex; flex-direction: column; gap: 6px; }
+.hrow { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; text-align: left; display: flex; flex-direction: column; gap: 2px; width: 100%; }
+.hmeta { font-size: 13px; color: var(--muted); }
+.hmeta b { color: var(--ink); }
+.htext { font-size: 16px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid #C9CAC4; background: var(--card); font-size: 14px; font-weight: 600; }
+.kv small { color: var(--muted); font-weight: 500; }

@@ -333,3 +333,147 @@ export function parseEdit(text) {
   }
   return { type: 'fields', fields: parseVehicle(words.slice(k).join(' '), false) };
 }
+
+// ---------- istorija radova ----------
+const MONTHS = {
+  januar: 1, januara: 1, januaru: 1, februar: 2, februara: 2, februaru: 2, mart: 3, marta: 3, martu: 3,
+  april: 4, aprila: 4, aprilu: 4, maj: 5, maja: 5, maju: 5, jun: 6, juna: 6, junu: 6, jul: 7, jula: 7, julu: 7,
+  avgust: 8, avgusta: 8, avgustu: 8, septembar: 9, septembra: 9, septembru: 9, oktobar: 10, oktobra: 10, oktobru: 10,
+  novembar: 11, novembra: 11, novembru: 11, decembar: 12, decembra: 12, decembru: 12
+};
+const COUNT_WORDS = {
+  jedan: 1, jednu: 1, jedno: 1, jedna: 1, dva: 2, dve: 2, tri: 3, cetiri: 4, pet: 5, sest: 6, sedam: 7, osam: 8, devet: 9,
+  deset: 10, jedanaest: 11, dvanaest: 12, par: 2, nekoliko: 3
+};
+const UNITS = {
+  dan: 'd', dana: 'd', nedelju: 'w', nedelje: 'w', nedelja: 'w', mesec: 'm', meseca: 'm', meseci: 'm',
+  godinu: 'y', godine: 'y', godina: 'y'
+};
+const HIST_WORDS = new Set(['istorija', 'istoriju', 'istoriji', 'uradjeno', 'uradjen', 'uradjena', 'uradjeni', 'uradio', 'uradila', 'uradili',
+  'radjeno', 'radjen', 'radjena', 'radjeni', 'odradjen', 'odradjeno', 'odradjena', 'odradjeni', 'zavrseno', 'zavrsen', 'zavrsena', 'servisiran']);
+const HIST_FILLER = new Set(['u', 'je', 'sam', 'smo', 'su', 'mu', 'joj', 'na', 'pri', 'sa', 'kod', 'i', 'godine', 'godina', 'km', 'kilometara',
+  'kilometraza', 'kilometrazi', 'kilometrazu', 'presao', 'presla', 'dana', 'to', 'mi', 'istoriju', 'istoriji', 'istorija']);
+
+const ACCUSATIVE = {
+  zamenu: 'zamena', popravku: 'popravka', proveru: 'provera', ugradnju: 'ugradnja', reparaciju: 'reparacija',
+  dijagnostiku: 'dijagnostika', promenu: 'promena', zamjenu: 'zamjena', regulaciju: 'regulacija', zamenio: 'zamena', promenio: 'promena'
+};
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/** "15.03.2024" / "3.2024" / "2023" / "danas" / "juče" -> "2024-03-15" / "2024-03" / "2023" / ...; '' ako nije jasno. */
+export function parseDateText(s, now = new Date()) {
+  const t = normalize(s).replace(/\s+/g, ' ').trim();
+  const raw = String(s || '').trim().replace(/\s+/g, '').replace(/\.$/, '');
+  if (!raw) return '';
+  if (t === 'danas') return iso(now);
+  if (t === 'juce') return iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  let m = raw.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+  m = raw.match(/^(\d{1,2})[./-](\d{4})$/);
+  if (m && +m[1] >= 1 && +m[1] <= 12) return `${m[2]}-${pad(m[1])}`;
+  m = raw.match(/^(\d{4})-(\d{2})(-(\d{2}))?$/);
+  if (m) return raw;
+  if (isYear(raw)) return raw;
+  return '';
+}
+
+/** "2024-03-15" -> "15.03.2024.", "2024-03" -> "03.2024.", "2023" -> "2023." */
+export function fmtDate(d) {
+  const m = String(d || '').match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+  if (!m) return d || '';
+  return m[3] ? `${m[3]}.${m[2]}.${m[1]}.` : m[2] ? `${m[2]}.${m[1]}.` : `${m[1]}.`;
+}
+
+/**
+ * Upis u istoriju iz izgovorene rečenice:
+ * "mali servis na 180 hiljada 15. marta 2024" -> { text: 'Mali servis', km: '180000', date: '2024-03-15' }
+ * Bez datuma -> današnji dan.
+ */
+export function parseHistory(text, now = new Date()) {
+  const toks = tokens(text);
+  const used = new Array(toks.length).fill(false);
+  let date = '';
+  let km = '';
+  const N = (i) => (toks[i] ? toks[i].n : '');
+  const R = (i) => (toks[i] ? toks[i].raw : '');
+
+  // kilometraža: "180 hiljada", "180.000 km", "kilometraža 180000", "na 245000 kilometara"
+  for (let i = 0; i < toks.length && !km; i++) {
+    const d = R(i).replace(/\./g, '');
+    if (!/^\d+$/.test(d) || /^\d{1,2}\.\d{1,2}/.test(R(i))) continue;
+    const before = N(i - 1);
+    const after = N(i + 1);
+    if (THOUSAND.has(after)) {
+      km = String(Number(d) * 1000); used[i] = used[i + 1] = true;
+      if (MARKERS[N(i + 2)] === 'km') used[i + 2] = true;
+    } else if (MARKERS[after] === 'km' || MARKERS[before] === 'km') {
+      km = d; used[i] = true;
+      if (MARKERS[after] === 'km') used[i + 1] = true;
+    }
+    if (km && MARKERS[before] === 'km') used[i - 1] = true;
+  }
+
+  // datum
+  for (let i = 0; i < toks.length && !date; i++) {
+    if (used[i]) continue;
+    const r = R(i);
+    const n = N(i);
+    let m = r.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$/);
+    if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] <= 31) {
+      let y = m[3];
+      if (!y && isYear(R(i + 1))) { y = R(i + 1).replace('.', ''); used[i + 1] = true; }
+      date = `${y || now.getFullYear()}-${pad(m[2])}-${pad(m[1])}`; used[i] = true; break;
+    }
+    if (MONTHS[n]) {
+      const mon = MONTHS[n];
+      let day = '';
+      if (/^\d{1,2}$/.test(R(i - 1)) && !used[i - 1] && +R(i - 1) <= 31) { day = pad(R(i - 1)); used[i - 1] = true; }
+      let y = String(now.getFullYear());
+      if (isYear(R(i + 1))) { y = R(i + 1).replace('.', ''); used[i + 1] = true; }
+      else if (mon > now.getMonth() + 1 && !day) y = String(now.getFullYear() - 1);   // "u martu" -> poslednji mart
+      date = day ? `${y}-${pad(mon)}-${day}` : `${y}-${pad(mon)}`; used[i] = true; break;
+    }
+    if (n === 'danas') { date = iso(now); used[i] = true; break; }
+    if (n === 'juce') { date = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)); used[i] = true; break; }
+    if (n === 'prekjuce') { date = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2)); used[i] = true; break; }
+    if ((n === 'prosle' || n === 'proslog') && (N(i + 1) === 'godine' || N(i + 1) === 'leta')) { date = String(now.getFullYear() - 1); used[i] = used[i + 1] = true; break; }
+    if ((n === 'ove' || n === 'ovog') && N(i + 1) === 'godine') { date = String(now.getFullYear()); used[i] = used[i + 1] = true; break; }
+    if (n === 'pre') {
+      // "pre dve godine", "pre 3 meseca", "pre godinu dana", "pre mesec dana"
+      let cnt = COUNT_WORDS[N(i + 1)] || (/^\d+$/.test(R(i + 1)) ? +R(i + 1) : 0);
+      let unit = UNITS[N(cnt ? i + 2 : i + 1)];
+      if (unit) {
+        if (!cnt) cnt = 1;
+        const k = cnt && (COUNT_WORDS[N(i + 1)] || /^\d+$/.test(R(i + 1))) ? i + 2 : i + 1;
+        const d = new Date(now);
+        if (unit === 'd') d.setDate(d.getDate() - cnt);
+        if (unit === 'w') d.setDate(d.getDate() - 7 * cnt);
+        if (unit === 'm') d.setMonth(d.getMonth() - cnt);
+        if (unit === 'y') d.setFullYear(d.getFullYear() - cnt);
+        date = unit === 'y' ? String(d.getFullYear()) : unit === 'm' ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}` : iso(d);
+        for (let j = i; j <= k; j++) used[j] = true;
+        if (N(k + 1) === 'dana') used[k + 1] = true;
+        break;
+      }
+    }
+    if (isYear(r) && !THOUSAND.has(N(i + 1))) { date = r.replace('.', ''); used[i] = true; if (N(i + 1) === 'godine') used[i + 1] = true; break; }
+  }
+
+  // opis: ostatak bez uvodnih reči ("upiši u istoriju", "urađen")
+  let rest = toks.filter((_, i) => !used[i]);
+  while (rest.length && (EDIT_VERBS.has(rest[0].n) || HIST_WORDS.has(rest[0].n) || HIST_FILLER.has(rest[0].n))) rest.shift();
+  while (rest.length && HIST_FILLER.has(rest[rest.length - 1].n)) rest.pop();
+  // "uradio sam zamenu kvačila" -> "Zamena kvačila"
+  if (rest.length && ACCUSATIVE[rest[0].n]) rest[0] = { ...rest[0], raw: ACCUSATIVE[rest[0].n] };
+  const desc = rest.map((t) => t.raw).join(' ').replace(/\s+([,.])/g, '$1');
+  return { text: cap(desc.charAt(0).toLowerCase() + desc.slice(1)), km, date: date || iso(now), dated: !!date };
+}
+
+/** Da li izmena glasom traži upis u istoriju ("urađen mali servis", "upiši u istoriju ..."). */
+export function isHistoryCommand(text) {
+  const w = normalize(text).split(' ').filter(Boolean);
+  let k = 0;
+  while (k < w.length && (EDIT_VERBS.has(w[k]) || EDIT_FILLER.has(w[k]) || w[k] === 'u')) k++;
+  return HIST_WORDS.has(w[k]);
+}

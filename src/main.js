@@ -12,8 +12,8 @@ import { AppLauncher } from '@capacitor/app-launcher';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { get, set, del, keys } from 'idb-keyval';
-import { search, searchBest, intlPhone, toLatin } from './search.js';
-import { parseVehicle, parseEdit, isAddCommand } from './voiceAdd.js';
+import { search, searchBest, intlPhone, toLatin, normalize } from './search.js';
+import { parseVehicle, parseEdit, isAddCommand, parseHistory, isHistoryCommand, parseDateText, fmtDate } from './voiceAdd.js';
 
 const isNative = Capacitor.isNativePlatform();
 const $ = (s) => document.querySelector(s);
@@ -448,10 +448,12 @@ function render() {
 }
 
 // ---------- karton vozila ----------
-async function openVehicle(id) {
+async function openVehicle(id, allHist = false) {
   const v = S.vehicles.find((x) => x.id === id);
   if (!v) return;
   const photos = await getPhotos(id);
+  const hist = sortedHistory(v);
+  const shown = allHist ? hist : hist.slice(0, 5);
   $('#sheet').innerHTML = `<div class="sheet">
     <button class="close" data-close>Zatvori</button>
     <div class="owner" style="font-size:26px">${esc(v.owner)}</div>
@@ -459,13 +461,26 @@ async function openVehicle(id) {
     <div class="sub">${esc(v.phone || 'nema broja')}</div>
     ${v.work || v.km ? `<div class="box" style="margin:0 0 12px">
       ${v.km ? `<div class="kv"><span>Kilometraža</span><span><b>${esc(fmtKm(v.km))}</b></span></div>` : ''}
-      ${v.work ? `<div class="kv"><span>Posao / kvar</span><span><b>${esc(v.work)}</b></span></div>` : ''}
+      ${v.work ? `<div class="kv"><span>Posao / kvar</span><span><b>${esc(v.work)}</b></span></div>
+        <button class="btn ok small" data-a="hdone" style="margin-top:8px">✓ Završeno – upiši u istoriju</button>` : ''}
     </div>` : ''}
     <div class="grid2" style="margin-bottom:8px">
       <button class="btn light small" data-a="edit">Izmeni podatke</button>
       <button class="btn dark small" data-a="voice">${ICON.mic} Izmeni glasom</button>
     </div>
     <div id="v-heard"></div>
+
+    <label class="label">Istorija radova (${hist.length})</label>
+    ${serviceSummary(hist)}
+    <div class="hist">${shown.length ? shown.map((h) => `<button class="hrow" data-h="${esc(h.id)}">
+        <span class="hmeta"><b>${esc(fmtDate(h.date))}</b>${h.km ? ' · ' + esc(fmtKm(h.km)) : ''}</span>
+        <span class="htext">${esc(h.text)}</span></button>`).join('')
+      : '<div class="sub" style="margin:0">Još nema upisa. Dodaj šta je ranije rađeno na ovom autu.</div>'}</div>
+    ${hist.length > shown.length ? `<button class="btn light small" data-a="hall" style="margin-top:8px">Prikaži sve (${hist.length})</button>` : ''}
+    <div class="grid2" style="margin:8px 0 14px">
+      <button class="btn light small" data-a="hadd">${ICON.plus} Dodaj upis</button>
+      <button class="btn dark small" data-a="hvoice">${ICON.mic} Dodaj glasom</button>
+    </div>
 
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
@@ -498,6 +513,7 @@ async function openVehicle(id) {
 async function voiceEdit(v) {
   const variants = await listen('Npr. „poruka za vlasnika …", „tablice SD 123 AB", „telefon …", „kilometraža …"');
   if (!variants || !variants.length || $('#sheet').dataset.id !== v.id) return;
+  if (isHistoryCommand(variants[0])) return openHistory(v, { ...parseHistory(variants[0]), heard: variants[0] });
   const first = parseEdit(variants[0]);
   if (first.type === 'message' || first.type === 'parts') {
     const el = $(first.type === 'message' ? '#done' : '#parts');
@@ -517,12 +533,130 @@ async function voiceEdit(v) {
   openAdd(p, v);   // forma za izmenu sa označenim promenama – čuva se tek na „Sačuvaj"
 }
 
+// ---------- istorija radova ----------
+const HIST_CHIPS = ['Mali servis', 'Veliki servis', 'Zamena ulja i filtera', 'Kočnice', 'Zupčasti kaiš', 'Kvačilo', 'Trap', 'Akumulator', 'Gume', 'Klima', 'Dijagnostika'];
+const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+function sortedHistory(v) {
+  return [...(v.history || [])].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.id).localeCompare(String(a.id)));
+}
+
+// "pre 3 meseca", "pre godinu dana", "pre 2 godine"
+function ago(d) {
+  const m = String(d || '').match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
+  if (!m) return '';
+  const then = new Date(+m[1], +m[2] - 1, m[3] ? +m[3] : 15);
+  const now = new Date();
+  let months = (now.getFullYear() - then.getFullYear()) * 12 + now.getMonth() - then.getMonth();
+  if (m[3] && now.getDate() < then.getDate()) months--;
+  if (months < 0) return '';
+  if (months < 1) return 'pre manje od mesec dana';
+  const pl = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
+  if (months < 12) return months === 1 ? 'pre mesec dana' : `pre ${months} ${pl(months, 'mesec', 'meseca', 'meseci')}`;
+  const y = Math.floor(months / 12);
+  return y === 1 ? 'pre godinu dana' : `pre ${y} ${pl(y, 'godinu', 'godine', 'godina')}`;
+}
+
+// Odmah vidljivo: kad je bio poslednji mali i veliki servis.
+function serviceSummary(hist) {
+  const rows = ['Mali servis', 'Veliki servis'].map((kind) => {
+    const h = hist.find((x) => normalize(x.text).includes(normalize(kind)));
+    if (!h) return '';
+    const a = ago(h.date);
+    return `<div class="kv"><span>Poslednji ${kind.toLowerCase()}</span><span><b>${esc(fmtDate(h.date))}</b>${h.km ? ' · ' + esc(fmtKm(h.km)) : ''}${a ? `<br><small>${a}</small>` : ''}</span></div>`;
+  }).join('');
+  return rows ? `<div class="box" style="margin:0 0 8px">${rows}</div>` : '';
+}
+
+// Forma za upis u istoriju (nov upis, izmena upisa, ili "Završeno" za trenutni posao).
+function openHistory(v, pre = null, entryId = null, clearWork = false) {
+  const e = entryId ? (v.history || []).find((x) => x.id === entryId) : null;
+  const init = e || { text: pre?.text || '', km: pre?.km || v.km || '', date: pre?.date || todayIso() };
+  $('#sheet').innerHTML = `<div class="sheet">
+    <button class="close" data-open="${esc(v.id)}">Nazad</button>
+    <h1 style="font-size:28px">${e ? 'Izmeni upis' : 'Upis u istoriju'}</h1>
+    <div class="sub">${esc(v.owner)} · ${esc(v.car)}</div>
+    <button class="btn dark small" id="h-voice">${ICON.mic} Izdiktiraj</button>
+    <div class="sub" style="margin:6px 0 0">Npr. „mali servis na 180 hiljada, 15. marta 2024" ili „zamena kvačila pre dve godine".</div>
+    <div id="h-heard"></div>
+    <label class="label" for="h-text">Šta je urađeno</label>
+    <div class="chips">${HIST_CHIPS.map((c) => `<button class="chip" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <textarea class="field" id="h-text" rows="3" style="margin-top:8px">${esc(init.text)}</textarea>
+    <div class="grid2">
+      <div><label class="label" for="h-date">Datum</label><input class="field" id="h-date" placeholder="15.03.2024 ili 2023" value="${esc(fmtDate(init.date))}"></div>
+      <div><label class="label" for="h-km">Kilometraža</label><input class="field" id="h-km" inputmode="numeric" placeholder="npr. 180000" value="${esc(init.km || '')}"></div>
+    </div>
+    <button class="btn" id="h-save" style="margin-top:16px">Sačuvaj</button>
+    ${e ? '<button class="btn light small" id="h-del" style="margin-top:10px;color:#991B1B">Obriši upis</button>' : ''}
+  </div>`;
+  const sh = $('#sheet');
+  sh.hidden = false;
+  delete sh.dataset.id;
+  delete sh.dataset.edit;
+  sh.dataset.hveh = v.id;
+  sh.dataset.hentry = e ? e.id : '';
+  sh.dataset.hclear = clearWork ? '1' : '';
+  if (pre && pre.heard) fillHistory(pre);
+}
+
+function fillHistory(p) {
+  const set = (id, val) => { const el = $(id); el.value = val; el.classList.add('voiced'); };
+  if (p.text) set('#h-text', p.text);
+  if (p.km) set('#h-km', p.km);
+  if (p.dated) set('#h-date', fmtDate(p.date));
+  $('#h-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(p.heard)}</b></div><div class="sub" style="margin:4px 2px 0">Proveri pa pritisni „Sačuvaj".</div>`;
+}
+
+async function voiceHistory(v) {
+  const variants = await listen('Npr. „mali servis na 180 hiljada, 15. marta 2024"');
+  if (!variants || !variants.length) return;
+  const p = { ...parseHistory(variants[0]), heard: variants[0] };
+  if ($('#sheet').dataset.hveh === v.id && $('#h-text')) fillHistory(p);
+  else openHistory(v, p);
+}
+
+async function saveHistory() {
+  const sh = $('#sheet');
+  const v = S.vehicles.find((x) => x.id === sh.dataset.hveh);
+  if (!v) return;
+  const text = $('#h-text').value.trim();
+  if (!text) { toast('Upiši šta je urađeno'); return; }
+  const dateIn = $('#h-date').value.trim();
+  const date = dateIn ? parseDateText(dateIn) : todayIso();
+  if (!date) { toast('Datum nije jasan – upiši npr. 15.03.2024, 03.2024 ili samo 2023', 4000); return; }
+  const km = $('#h-km').value.replace(/\D/g, '');
+  v.history = v.history || [];
+  const e = v.history.find((x) => x.id === sh.dataset.hentry);
+  if (e) Object.assign(e, { text, date, km });
+  else v.history.push({ id: 'h' + Date.now(), text, date, km });
+  if (km && Number(km) > Number(v.km || 0)) v.km = km;   // istorija pomera kilometražu napred
+  if (sh.dataset.hclear) v.work = '';
+  await saveVehicles();
+  render();
+  toast(e ? 'Upis izmenjen' : 'Upisano u istoriju');
+  openVehicle(v.id);
+}
+
+async function deleteHistory() {
+  const sh = $('#sheet');
+  const v = S.vehicles.find((x) => x.id === sh.dataset.hveh);
+  if (!v || !confirm('Obrisati ovaj upis iz istorije?')) return;
+  v.history = (v.history || []).filter((x) => x.id !== sh.dataset.hentry);
+  await saveVehicles();
+  toast('Upis obrisan');
+  openVehicle(v.id);
+}
+
 async function vehicleAction(a) {
   const id = $('#sheet').dataset.id;
   const v = S.vehicles.find((x) => x.id === id);
   if (!v) return;
   if (a === 'edit') return openAdd(null, v);
   if (a === 'voice') return voiceEdit(v);
+  if (a === 'hdone') return openHistory(v, { text: v.work, km: v.km || '' }, null, true);
+  if (a === 'hadd') return openHistory(v);
+  if (a === 'hvoice') return voiceHistory(v);
+  if (a === 'hall') return openVehicle(v.id, true);
   const done = $('#done')?.value || '';
   const parts = $('#parts')?.value || '';
   if (a === 'call') return openUrl(urls.call(v.phone), 'Poziv');
@@ -699,6 +833,17 @@ document.addEventListener('click', (e) => {
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);
+  if (t.dataset.h) { const v = S.vehicles.find((x) => x.id === $('#sheet').dataset.id); return v && openHistory(v, null, t.dataset.h); }
+  if (t.dataset.chip) {
+    const el = $('#h-text');
+    const c = t.dataset.chip;
+    if (!el.value.trim()) el.value = c;
+    else if (!normalize(el.value).includes(normalize(c))) el.value = el.value.trim().replace(/[,.]$/, '') + ', ' + c.toLowerCase();
+    return;
+  }
+  if (t.id === 'h-save') return saveHistory();
+  if (t.id === 'h-del') return deleteHistory();
+  if (t.id === 'h-voice') { const v = S.vehicles.find((x) => x.id === $('#sheet').dataset.hveh); return v && voiceHistory(v); }
   if (t.id === 'mic') return voiceSearch();
   if (t.id === 'add') return openAdd();
   if (t.id === 'f-save') return saveAdd();

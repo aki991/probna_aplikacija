@@ -17,6 +17,7 @@ import { search, searchBest, intlPhone, toLatin, normalize } from './search.js';
 import { parseVehicle, parseEdit, isAddCommand, parseHistory, isHistoryCommand, parseDateText, fmtDate } from './voiceAdd.js';
 import { STATUSES, statusLabel, inShop, statusOrder, billOf, billTotals, itemSum, fmtMoney, owes, parseItem,
   DEFAULT_INTERVALS, serviceStatus, reminderText, VIA, supplierUrl } from './shop.js';
+import { importCatalog, offersFor, priceOf, modelStats, groupedParts, searchCatalog, modelsOfItem, fmtRsd, fmtDay, srcLabel } from './parts.js';
 
 const isNative = Capacitor.isNativePlatform();
 const $ = (s) => document.querySelector(s);
@@ -54,6 +55,8 @@ const S = {
   query: '',
   heard: '',
   results: null,
+  catalog: null,
+  pquery: '',
   settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3, shopName: '', suppliers: [], intervals: { ...DEFAULT_INTERVALS } },
   log: []
 };
@@ -64,6 +67,7 @@ async function load() {
   const saved = (await get('settings')) || {};
   S.settings = { ...S.settings, ...saved, intervals: { ...DEFAULT_INTERVALS, ...(saved.intervals || {}) }, suppliers: saved.suppliers || [] };
   if (!(await get('vehicles'))) await set('vehicles', S.vehicles);
+  S.catalog = (await get('catalog')) || null;
 }
 const saveVehicles = () => set('vehicles', S.vehicles);
 const saveSettings = () => set('settings', S.settings);
@@ -376,7 +380,7 @@ function vehicleCard(v) {
 function viewPretraga() {
   const res = S.results ?? (S.query ? search(S.vehicles, S.query).results : null);
   return `
-    <div class="titlerow"><h1>Pretraga</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>
+    <div class="titlerow"><h1>Radionica</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>
     <div class="sub">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića", „pozovi Marka" ili „ubaci novi auto, vlasnik …, auto …, godište …, treba …".</div>
     <div class="searchrow">
       <label class="searchbox">${ICON.search}
@@ -497,7 +501,7 @@ function viewTestovi() {
 }
 
 function render() {
-  const views = { pretraga: viewPretraga, vozila: viewVozila, testovi: viewTestovi };
+  const views = { pretraga: viewPretraga, vozila: viewVozila, delovi: viewDelovi, testovi: viewTestovi };
   $('#screen').innerHTML = views[S.tab]();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
 }
@@ -1178,6 +1182,167 @@ async function deletePhoto() {
   openVehicle(id);
 }
 
+// ---------- delovi (katalog HC-Cargo / AS-PL sa Belcar cenama) ----------
+function openWeb(url, what) {
+  if (!url) return;
+  if (isNative) return openUrl(url, what);
+  window.open(url, '_blank', 'noopener');
+}
+
+function importCatalogFile() {
+  const i = document.createElement('input');
+  i.type = 'file';
+  i.accept = '.json,application/json';
+  i.onchange = async () => {
+    const f = i.files[0];
+    if (!f) return;
+    try {
+      const cat = importCatalog(JSON.parse(await f.text()));
+      await set('catalog', cat);
+      S.catalog = cat;
+      S.pquery = '';
+      toast(`Katalog učitan: ${cat.models.length} alternatora, ${Object.keys(cat.items).length} delova`);
+      render();
+    } catch (e) {
+      toast('Katalog nije učitan: ' + (e.message || e), 4500);
+    }
+  };
+  i.click();
+}
+
+async function deleteCatalog() {
+  if (!confirm('Obrisati katalog delova sa ovog telefona? Možeš ga ponovo učitati iz fajla.')) return;
+  await del('catalog');
+  S.catalog = null;
+  render();
+}
+
+function priceTag(id) {
+  const p = priceOf(S.catalog, id);
+  if (!p) return '<span class="pprice none">nema cene</span>';
+  if (p.type === 'exact') return `<span class="pprice"><b>${esc(fmtRsd(p.gross))}</b><small>Belcar, s PDV</small></span>`;
+  return `<span class="pprice cand"><small>zamena od</small><b>${esc(fmtRsd(p.gross))}</b></span>`;
+}
+
+function partRow(it, back = '') {
+  return `<button class="prow" data-part="${esc(it.id)}" ${back ? `data-pback="${esc(back)}"` : ''}>
+    <span class="pmain"><span class="pname">${esc(it.name)}</span>
+      <small>${esc(srcLabel(it.src))} ${esc(it.code)}${it.bulk ? ' · <b>BULK</b>' : ''}</small></span>
+    ${priceTag(it.id)}</button>`;
+}
+
+function modelCard(m) {
+  const st = modelStats(S.catalog, m);
+  return `<button class="card" data-model="${esc(m.id)}">
+    <div class="row"><span class="owner" style="font-size:19px">${esc(m.name)}</span></div>
+    <div class="row"><span class="car">${st.parts} delova · ${st.priced} sa Belcar cenom${st.alts ? ' · ' + st.alts + ' zamenska alternatora' : ''}</span></div>
+  </button>`;
+}
+
+function partsResults() {
+  const cat = S.catalog;
+  if (!S.pquery.trim()) return `<h2 class="lh">Alternatori (${cat.models.length})</h2>` + cat.models.map(modelCard).join('');
+  const r = searchCatalog(cat, S.pquery);
+  if (!r.models.length && !r.items.length) return '<div class="empty">Ništa nije pronađeno. Probaj broj alternatora (npr. TG15C020), broj dela ili Belcar šifru.</div>';
+  return (r.models.length ? `<h2 class="lh">Alternatori (${r.models.length})</h2>` + r.models.map(modelCard).join('') : '') +
+    (r.items.length ? `<h2 class="lh">Delovi (${r.items.length})</h2><div class="box plist">${r.items.map((it) => partRow(it)).join('')}</div>` : '');
+}
+
+function viewDelovi() {
+  const cat = S.catalog;
+  const head = `<div class="titlerow"><h1>Delovi</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>`;
+  if (!cat) {
+    return head + `<div class="sub">Ovde se biraju alternator i njegovi delovi (HC-Cargo, AS-PL), uz cenu sa Belcara.</div>
+      <div class="box"><b>Katalog još nije učitan.</b><div class="sub" style="margin:6px 0 12px">Učitaj JSON fajl sa katalogom (npr. „Alternatori_10_modela…json"). Ostaje sačuvan samo na ovom telefonu.</div>
+      <button class="btn" id="cat-imp">Učitaj katalog delova</button></div>`;
+  }
+  return head + `<div class="sub">${cat.models.length} alternatora · ${Object.keys(cat.items).length} delova · Belcar cene od ${esc(fmtDay(cat.capturedAt))}</div>
+    <div class="searchrow">
+      <label class="searchbox">${ICON.search}
+        <input id="pq" placeholder="Broj alternatora, dela ili naziv…" value="${esc(S.pquery)}" autocomplete="off">
+      </label>
+    </div>
+    <div class="list" id="presults">${partsResults()}</div>
+    <div class="grid2" style="margin-top:20px">
+      <button class="btn light small" id="cat-imp">Učitaj noviji katalog</button>
+      <button class="btn light small" id="cat-del">Obriši katalog</button>
+    </div>`;
+}
+
+const PFILTERS = [['all', 'Sve'], ['priced', 'Sa cenom'], ['HC-CARGO', 'HC-Cargo'], ['AS-PL', 'AS-PL']];
+const BOM_NOTE = {
+  search_related_results: 'HC-Cargo nema sastavnicu baš za ovaj broj; prikazani su delovi iz pretrage i AS-PL kataloga.',
+  no_bom_results_for_exact_reference: 'HC-Cargo nema delove za ovaj broj; prikazani su delovi iz AS-PL kataloga.'
+};
+
+function openModel(id, filter = 'all') {
+  const cat = S.catalog;
+  const m = cat && cat.models.find((x) => x.id === id);
+  if (!m) return;
+  const st = modelStats(cat, m);
+  const groups = groupedParts(cat, m, filter);
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="sheet">
+    <button class="close" data-close>Zatvori</button>
+    <h1 style="font-size:28px">${esc(m.name)}</h1>
+    <div class="sub">${st.parts} delova · ${st.priced} sa Belcar cenom</div>
+    ${BOM_NOTE[m.bom] ? `<div class="sub warnline">${esc(BOM_NOTE[m.bom])}</div>` : ''}
+    <div class="stchips">${PFILTERS.map(([k, l]) => `<button class="stchip ${filter === k ? 'on st-radi' : ''}" data-pf="${k}">${l}</button>`).join('')}</div>
+    ${groups.length ? groups.map((g) => `<h2 class="ph2">${esc(g.label)} <small>(${g.items.length})</small></h2>
+      <div class="box plist">${g.items.map((it) => partRow(it, m.id)).join('')}</div>`).join('')
+      : '<div class="empty">Nema delova za ovaj filter.</div>'}
+    <div class="sub" style="margin-top:14px">Cene su snimak sa Belcara (${esc(fmtDay(cat.capturedAt))}), nisu uživo. „Zamena od" znači da Belcar ima deo pod drugim brojem: proveri da li odgovara.</div>
+  </div>`;
+  sh.hidden = false;
+  delete sh.dataset.id;
+  delete sh.dataset.part;
+  sh.dataset.model = m.id;
+  sh.dataset.pf = filter;
+  const sc = sh.querySelector('.sheet'); if (sc) sc.scrollTop = 0;
+}
+
+function openPart(id, back = '') {
+  const cat = S.catalog;
+  const it = cat && cat.items[id];
+  if (!it) return;
+  const offers = offersFor(cat, id);
+  const inModels = modelsOfItem(cat, id);
+  const offerBox = (x) => {
+    const o = x.o, p = o.price;
+    return `<div class="box offer">
+      <div class="row"><b>Belcar šifra ${esc(o.sku)}</b><span class="badge ${x.exact ? 'st-gotovo' : 'st-delovi'}">${x.exact ? 'tačna šifra' : 'moguća zamena – proveri'}</span></div>
+      <div class="oname">${esc(o.brand ? o.brand + ' · ' : '')}${esc(o.name)}</div>
+      ${o.avail ? `<div class="sub" style="margin:2px 0 6px">${esc(o.avail)}</div>` : ''}
+      ${p ? `<div class="kv total"><span>Tvoja cena (s PDV)</span><span><b>${esc(fmtRsd(p.gross))}</b></span></div>
+        ${p.mp != null ? `<div class="kv"><span>MP cena</span><span>${esc(fmtRsd(p.mp))}</span></div>` : ''}
+        ${p.vp != null ? `<div class="kv"><span>VP cena</span><span>${esc(fmtRsd(p.vp))}</span></div>` : ''}
+        ${p.disc != null ? `<div class="kv"><span>Rabat</span><span>${esc(p.disc)}%</span></div>` : ''}
+        ${p.net != null ? `<div class="kv"><span>Nabavna bez PDV</span><span>${esc(fmtRsd(p.net))}</span></div>` : ''}
+        <div class="sub" style="margin:4px 0 0">Cena od ${esc(fmtDay(p.at))}</div>` : '<div class="sub">Cena nije zabeležena.</div>'}
+      ${o.url ? `<button class="btn light small" data-web="${esc(o.url)}" style="margin-top:8px">Otvori na Belcaru</button>` : ''}
+    </div>`;
+  };
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="sheet">
+    <button class="close" ${back ? `data-model="${esc(back)}"` : 'data-close'}>Nazad</button>
+    <h1 style="font-size:26px">${esc(it.name)}</h1>
+    <div class="sub">${esc(srcLabel(it.src))} <b>${esc(it.code)}</b>${it.trade && it.trade !== it.code ? ' · ' + esc(it.trade) : ''} · ${esc(it.cat)}${it.bulk ? ' · BULK pakovanje' : ''}</div>
+    ${it.img ? `<img class="pimg" src="${esc(it.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+    <h2>Cena na Belcaru</h2>
+    ${offers.length ? offers.map(offerBox).join('') : '<div class="box"><div class="sub" style="margin:0">Belcar cena za ovaj deo nije pronađena u ovom katalogu.</div></div>'}
+    ${it.props.length || it.details ? `<h2>Tehnički podaci</h2><div class="box">
+      ${it.props.map(([l, v]) => `<div class="kv"><span>${esc(l)}</span><span>${esc(v)}</span></div>`).join('')}
+      ${it.details ? `<div class="pdetails">${esc(it.details)}</div>` : ''}</div>` : ''}
+    ${it.oe.length ? `<h2>Uporedni brojevi</h2><div class="oe">${it.oe.slice(0, 40).map((c) => `<span>${esc(c)}</span>`).join('')}${it.oe.length > 40 ? `<span>+${it.oe.length - 40}</span>` : ''}</div>` : ''}
+    ${inModels.length ? `<h2>Ide u alternatore</h2><div class="list" style="margin-top:0">${inModels.map((m) => `<button class="card" data-model="${esc(m.id)}"><div class="row"><span class="owner" style="font-size:17px">${esc(m.name)}</span></div></button>`).join('')}</div>` : ''}
+    ${it.url ? `<button class="btn light small" data-web="${esc(it.url)}" style="margin-top:14px">Otvori u katalogu ${esc(srcLabel(it.src))}</button>` : ''}
+  </div>`;
+  sh.hidden = false;
+  delete sh.dataset.id;
+  sh.dataset.part = it.id;
+  const sc = sh.querySelector('.sheet'); if (sc) sc.scrollTop = 0;
+}
+
 // ---------- događaji ----------
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
@@ -1186,6 +1351,12 @@ document.addEventListener('click', (e) => {
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);
+  if (t.dataset.model) { const sh = $('#sheet'); const keep = !sh.hidden && sh.dataset.model === t.dataset.model; return openModel(t.dataset.model, keep ? sh.dataset.pf || 'all' : 'all'); }
+  if (t.dataset.part) { const sh = $('#sheet'); const f = sh.dataset.pf; openPart(t.dataset.part, t.dataset.pback || ''); sh.dataset.pf = f || 'all'; sh.dataset.model = t.dataset.pback || ''; return; }
+  if (t.dataset.pf) return openModel($('#sheet').dataset.model, t.dataset.pf);
+  if (t.dataset.web) return openWeb(t.dataset.web, 'Stranica');
+  if (t.id === 'cat-imp') return importCatalogFile();
+  if (t.id === 'cat-del') return deleteCatalog();
   if (t.dataset.st) return setStatus(t.dataset.st);
   if (t.dataset.photo !== undefined) return openPhoto($('#sheet').dataset.id, Number(t.dataset.photo));
   if (t.dataset.sup) return sendToSupplier(t.dataset.sup);
@@ -1249,6 +1420,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'pq') { S.pquery = e.target.value; $('#presults').innerHTML = partsResults(); return; }
   if (e.target.id === 'q') {
     S.query = e.target.value;
     S.heard = '';

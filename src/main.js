@@ -62,7 +62,7 @@ const S = {
   pick: null,
   pickFrom: 'veh',
   pkquery: '',
-  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3, shopName: '', suppliers: [], intervals: { ...DEFAULT_INTERVALS } },
+  settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3, hints: true, partPrice: 'mp', markup: 20, shopName: '', suppliers: [], intervals: { ...DEFAULT_INTERVALS } },
   log: []
 };
 
@@ -123,7 +123,17 @@ function doneMsg(v) {
   return `Poštovani, vaš ${v.car}${v.plate ? ' (' + v.plate + ')' : ''} je gotov.\nUrađeno: ${work}\n${lines ? lines + '\n' : ''}` +
     `Ukupno: ${t.total ? fmtMoney(t.total) : ' din'}\nMožete doći po auto.${S.settings.shopName ? '\n' + S.settings.shopName : ''}`;
 }
-const partsMsg = (v) => `${v.car}${v.year ? ', ' + v.year : ''}\nPotrebni delovi:\n- `;
+// Poruka prodavnici: delovi dodati iz kataloga se sami upišu (naziv, šifra, količina).
+function partsMsg(v) {
+  const head = `${v.car}${v.year ? ', ' + v.year : ''}\nPotrebni delovi:\n`;
+  const parts = billOf(v).items.filter((i) => i.kind !== 'rad' && (i.sku || i.code));
+  const lines = parts.map((i) => {
+    const code = i.sku && !String(i.name).includes(i.sku) ? ` (šifra ${i.sku})` : '';
+    const qty = Number(i.qty) > 1 ? ` – ${i.qty} kom` : '';
+    return `- ${i.name}${code}${qty}`;
+  });
+  return head + (lines.length ? lines.join('\n') + '\n' : '') + '- ';
+}
 
 // ---------- glas ----------
 async function listen(prompt = 'Recite ime ili auto…') {
@@ -386,7 +396,7 @@ function viewPretraga() {
   const res = S.results ?? (S.query ? search(S.vehicles, S.query).results : null);
   return `
     <div class="titlerow"><h1>Radionica</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>
-    <div class="sub">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića", „pozovi Marka" ili „ubaci novi auto, vlasnik …, auto …, godište …, treba …".</div>
+    <div class="sub hint">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića", „pozovi Marka" ili „ubaci novi auto, vlasnik …, auto …, godište …, treba …".</div>
     <div class="searchrow">
       <label class="searchbox">${ICON.search}
         <input id="q" placeholder="Ime ili auto…" value="${esc(S.query)}" autocomplete="off">
@@ -426,11 +436,24 @@ function viewTestovi() {
   return `
     <button class="back" data-tab="${S.prevTab || 'pretraga'}">← Nazad</button>
     <h1>Podešavanja i testovi</h1>
-    <div class="sub">Glas, rezervna kopija podataka i provera da li sve radi na telefonu.</div>
+    <div class="sub hint">Glas, rezervna kopija podataka i provera da li sve radi na telefonu.</div>
+
+    <h2>Prikaz</h2>
+    <label class="label">Opisi i uputstva (npr. „Pritisni mikrofon i reci…")</label>
+    <div class="grid2">
+      <button class="btn small ${s.hints ? 'dark' : 'light'}" data-hints="1">Prikaži</button>
+      <button class="btn small ${s.hints ? 'light' : 'dark'}" data-hints="0">Sakrij</button>
+    </div>
 
     <h2>Radionica</h2>
     <label class="label" for="set-shop">Potpis u porukama (naziv i telefon)</label>
     <input class="field" id="set-shop" placeholder="npr. Auto servis Mika, 064 123 4567" value="${esc(s.shopName)}" autocomplete="off">
+
+    <label class="label">Cena dela iz kataloga u obračunu</label>
+    <div class="grid3">${PRICE_MODES.map(([k, l]) => `<button class="btn small ${s.partPrice === k ? 'dark' : 'light'}" data-pmode="${k}">${l}</button>`).join('')}</div>
+    ${s.partPrice === 'markup' ? `<label class="label" for="set-markup">Tvoj dodatak na nabavnu cenu (%)</label>
+      <input class="field" id="set-markup" inputmode="numeric" value="${esc(s.markup)}">` : ''}
+    <div class="sub hint" style="margin-top:8px">Važi za delove koje dodaš od sada. Cenu svakog dela možeš promeniti i ručno u obračunu.</div>
 
     <h2>Firme za delove</h2>
     <div class="list" style="margin-top:0">${s.suppliers.map((f) => `<button class="card" data-supedit="${esc(f.id)}">
@@ -445,7 +468,7 @@ function viewTestovi() {
       <div><label class="label" for="set-vel-km">Veliki servis (km)</label><input class="field" id="set-vel-km" inputmode="numeric" value="${esc(s.intervals.velikiKm)}"></div>
       <div><label class="label" for="set-vel-m">ili svakih (meseci)</label><input class="field" id="set-vel-m" inputmode="numeric" value="${esc(s.intervals.velikiMonths)}"></div>
     </div>
-    <div class="sub" style="margin-top:8px">Računa se od poslednjeg malog/velikog servisa upisanog u istoriju vozila.</div>
+    <div class="sub hint" style="margin-top:8px">Računa se od poslednjeg malog/velikog servisa upisanog u istoriju vozila.</div>
 
     <h2>Glas</h2>
     <label class="label">Jezik prepoznavanja</label>
@@ -482,7 +505,7 @@ function viewTestovi() {
       </div>
       <button class="btn light small" data-t="forward">${ICON.cart} Viber – izaberi kontakt</button>
     </div>
-    <div class="sub" style="margin-top:8px">Ako jedno od dva Viber dugmeta otvori pravi razgovor sa tekstom, to dugme koristimo dalje.</div>
+    <div class="sub hint" style="margin-top:8px">Ako jedno od dva Viber dugmeta otvori pravi razgovor sa tekstom, to dugme koristimo dalje.</div>
     <label class="label">Viber u kartonu vozila koristi</label>
     <div class="grid2">
       <button class="btn small ${s.viberPlus ? 'dark' : 'light'}" data-vplus="1">+381</button>
@@ -506,6 +529,7 @@ function viewTestovi() {
 }
 
 function render() {
+  document.body.classList.toggle('nohints', S.settings.hints === false);
   const views = { pretraga: viewPretraga, vozila: viewVozila, delovi: viewDelovi, testovi: viewTestovi };
   $('#screen').innerHTML = views[S.tab]();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
@@ -521,14 +545,14 @@ async function openVehicle(id) {
   const bt = billTotals(v);
   const sups = S.settings.suppliers;
   $('#sheet').innerHTML = `<div class="sheet">
-    <div class="vtools">
-      <button class="iconbtn" data-a="edit" aria-label="Izmeni podatke">${ICON.pen}</button>
-      <button class="iconbtn dark" data-a="voice" aria-label="Izmeni glasom">${ICON.mic}</button>
-      <button class="close" data-close>Zatvori</button>
-    </div>
+    <button class="close" data-close>Zatvori</button>
     <div class="owner" style="font-size:26px">${esc(v.owner)}</div>
     <div class="car" style="margin:4px 0 2px">${esc(v.car)}${v.year ? ' · ' + esc(v.year) : ''} ${v.plate ? `<span class="plate" style="vertical-align:middle;margin-left:4px"><span>${esc(v.plate)}</span></span>` : ''}</div>
-    <div class="sub" style="margin-bottom:8px;clear:both">${esc(v.phone || 'nema broja')}</div>
+    <div class="sub" style="margin-bottom:10px">${esc(v.phone || 'nema broja')}</div>
+    <div class="vtools">
+      <button class="iconbtn" data-a="edit">${ICON.pen}<span>Izmeni</span></button>
+      <button class="iconbtn dark" data-a="voice">${ICON.mic}<span>Glasom</span></button>
+    </div>
     <div id="v-heard"></div>
     <div class="stchips">${STATUSES.map((x) => `<button class="stchip ${v.status === x.k ? 'on st-' + x.k : ''}" data-st="${x.k}">${x.label}</button>`).join('')}</div>
     ${serviceBox(v)}
@@ -553,7 +577,7 @@ async function openVehicle(id) {
     <label class="label" for="parts">Naruči delove</label>
     <textarea class="field" id="parts" rows="3">${esc(partsMsg(v))}</textarea>
     ${sups.length ? `<div class="grid2" style="margin-top:8px">${sups.map((f) => `<button class="btn small via-${esc(f.via)}" data-sup="${esc(f.id)}">${ICON.cart} ${esc(f.name)}</button>`).join('')}</div>`
-      : `<div class="sub" style="margin:8px 0 6px">Dodaj firme za delove (npr. Demax, Belcar) pa ćeš im slati poruku jednim klikom.</div>
+      : `<div class="sub hint" style="margin:8px 0 6px">Dodaj firme za delove (npr. Demax, Belcar) pa ćeš im slati poruku jednim klikom.</div>
          <button class="btn light small" id="sup-add">${ICON.plus} Dodaj firmu</button>`}
     <div class="grid2" style="margin-top:8px">
       <button class="btn light small" data-a="forward">Viber – drugi kontakt</button>
@@ -565,7 +589,7 @@ async function openVehicle(id) {
       <button class="btn dark small" data-a="photo">${ICON.cam} Slikaj</button>
       <button class="btn light small" data-a="sendphotos" ${photos.length ? '' : 'disabled'}>${ICON.share} Pošalji ${photos.length > 1 ? 'sve (' + photos.length + ')' : 'sliku'}</button>
     </div>
-    <div class="sub" style="margin:6px 0 0">Npr. slikaj saobraćajnu pa je pošalji prodavnici delova. Dodirni sliku da je otvoriš.</div>
+    <div class="sub hint" style="margin:6px 0 0">Npr. slikaj saobraćajnu pa je pošalji prodavnici delova. Dodirni sliku da je otvoriš.</div>
     <div class="photos">${photos.map((p, i) => `<button class="ph" data-photo="${i}"><img src="${p.dataUrl}" alt="Slika vozila"></button>`).join('')}</div>
 
     <button class="btn light hbtn" data-a="hlist" style="margin-top:18px">${ICON.hist}<span>Istorija radova (${hist.length})${hist.length
@@ -651,7 +675,7 @@ function openHistoryList(v) {
     <div class="hist">${hist.length ? hist.map((h) => `<button class="hrow" data-h="${esc(h.id)}">
         <span class="hmeta"><b>${esc(fmtDate(h.date))}</b>${h.km ? ' · ' + esc(fmtKm(h.km)) : ''}${h.total ? ' · ' + esc(fmtMoney(h.total)) : ''}</span>
         <span class="htext">${esc(h.text)}</span></button>`).join('')
-      : '<div class="sub" style="margin:0">Još nema upisa. Dodaj šta je ranije rađeno na ovom autu.</div>'}</div>
+      : '<div class="sub hint" style="margin:0">Još nema upisa. Dodaj šta je ranije rađeno na ovom autu.</div>'}</div>
   </div>`;
   const sh = $('#sheet');
   sh.hidden = false;
@@ -670,7 +694,7 @@ function openHistory(v, pre = null, entryId = null, clearWork = false) {
     <h1 style="font-size:28px">${e ? 'Izmeni upis' : 'Upis u istoriju'}</h1>
     <div class="sub">${esc(v.owner)} · ${esc(v.car)}</div>
     <button class="btn dark small" id="h-voice">${ICON.mic} Izdiktiraj</button>
-    <div class="sub" style="margin:6px 0 0">Npr. „mali servis na 180 hiljada, 15. marta 2024" ili „zamena kvačila pre dve godine".</div>
+    <div class="sub hint" style="margin:6px 0 0">Npr. „mali servis na 180 hiljada, 15. marta 2024" ili „zamena kvačila pre dve godine".</div>
     <div id="h-heard"></div>
     <label class="label" for="h-text">Šta je urađeno</label>
     <div class="chips">${HIST_CHIPS.map((c) => `<button class="chip" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
@@ -697,7 +721,7 @@ function fillHistory(p) {
   if (p.text) set('#h-text', p.text);
   if (p.km) set('#h-km', p.km);
   if (p.dated) set('#h-date', fmtDate(p.date));
-  $('#h-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(p.heard)}</b></div><div class="sub" style="margin:4px 2px 0">Proveri pa pritisni „Sačuvaj".</div>`;
+  $('#h-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(p.heard)}</b></div><div class="sub hint" style="margin:4px 2px 0">Proveri pa pritisni „Sačuvaj".</div>`;
 }
 
 async function voiceHistory(v) {
@@ -821,7 +845,7 @@ function openAdd(pre = null, edit = null) {
     <button class="close" ${edit ? `data-open="${esc(edit.id)}"` : 'data-close'}>${edit ? 'Nazad' : 'Zatvori'}</button>
     <h1 style="font-size:28px">${edit ? 'Izmeni vozilo' : 'Novo vozilo'}</h1>
     <button class="btn dark small" id="f-voice" style="margin-top:12px">${ICON.mic} ${edit ? 'Izmeni glasom' : 'Popuni glasom'}</button>
-    <div class="sub" style="margin:6px 0 0">${edit
+    <div class="sub hint" style="margin:6px 0 0">${edit
       ? 'Reci npr. „tablice SD 123 AB", „telefon 064 …", „kilometraža 245 hiljada" ili „ime Marko Petrović".'
       : 'Reci npr. „vlasnik Marko Marković, auto Pežo 206 1.6 HDi, godište 2005, prešao 245 hiljada, treba popravka alternatora". Možeš dodati i „telefon …" i „tablice …".'}</div>
     <div id="f-heard"></div>
@@ -851,7 +875,7 @@ function fillAdd(p) {
     if (p[k]) { el.value = p[k]; el.classList.add('voiced'); filled.push(k); }
   }
   $('#f-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(p.heard)}</b></div>` +
-    (filled.length ? '<div class="sub" style="margin:4px 2px 0">Proveri označena polja pa pritisni „Sačuvaj".</div>'
+    (filled.length ? '<div class="sub hint" style="margin:4px 2px 0">Proveri označena polja pa pritisni „Sačuvaj".</div>'
       : '<div class="sub" style="margin:4px 2px 0">Nisam prepoznao polja. Koristi reči „vlasnik", „auto", „godište", „prešao", „tablice", „telefon", „treba".</div>');
 }
 
@@ -983,6 +1007,7 @@ function openBill(v, editItemId = null) {
         <div class="kv"><span>Rad</span><span>${esc(fmtMoney(t.labor))}</span></div>
         <div class="kv total"><span>Ukupno</span><span><b>${esc(fmtMoney(t.total))}</b></span></div>
       </div>
+      ${profitBox(v)}
     </div>
     <div class="grid2">
       <button class="btn small ${b.paid ? 'light' : 'dark'}" data-paid="0">Nije plaćeno</button>
@@ -993,7 +1018,7 @@ function openBill(v, editItemId = null) {
 
     <h2>${e ? 'Izmeni stavku' : 'Dodaj stavku'}</h2>
     <button class="btn dark small" id="b-voice">${ICON.mic} Izdiktiraj stavku</button>
-    <div class="sub" style="margin:6px 0 0">Npr. „alternator 8500", „ulje 4 litra po 1200", „rad 3000".</div>
+    <div class="sub hint" style="margin:6px 0 0">Npr. „alternator 8500", „ulje 4 litra po 1200", „rad 3000".</div>
     <div id="b-heard"></div>
     <label class="label" for="b-name">Naziv</label><input class="field" id="b-name" autocomplete="off" placeholder="npr. filter ulja" value="${esc(e ? e.name : '')}">
     <div class="grid2">
@@ -1014,6 +1039,24 @@ function openBill(v, editItemId = null) {
   sh.dataset.bveh = v.id;
   sh.dataset.curitem = e ? e.id : '';
   sh.dataset.curkind = kind;
+}
+
+// Zarada: samo za delove sa poznatom nabavnom cenom (iz kataloga) + rad. Vidi samo majstor.
+function profitBox(v) {
+  const items = billOf(v).items;
+  const withCost = items.filter((i) => i.kind !== 'rad' && i.cost != null);
+  if (!withCost.length) return '';
+  const buy = withCost.reduce((s, i) => s + (Number(i.qty) || 0) * i.cost, 0);
+  const sell = withCost.reduce((s, i) => s + itemSum(i), 0);
+  const labor = billTotals(v).labor;
+  const other = items.filter((i) => i.kind !== 'rad' && i.cost == null).length;
+  return `<div class="profit">
+    <div class="kv"><span>Nabavka delova (Belcar)</span><span>${esc(fmtMoney(buy))}</span></div>
+    <div class="kv"><span>Zarada na delovima</span><span>${esc(fmtMoney(sell - buy))}</span></div>
+    ${labor ? `<div class="kv"><span>Rad</span><span>${esc(fmtMoney(labor))}</span></div>` : ''}
+    <div class="kv total"><span>Tvoja zarada</span><span><b>${esc(fmtMoney(sell - buy + labor))}</b></span></div>
+    <div class="sub" style="margin:4px 0 0">Ovo vidiš samo ti, ne ide u poruku vlasniku.${other ? ` Ne računa ${other} ${other === 1 ? 'deo' : 'dela'} bez nabavne cene.` : ''}</div>
+  </div>`;
 }
 
 async function saveBillItem() {
@@ -1071,7 +1114,7 @@ async function voiceBillItem() {
   if (it.price) setv('#b-price', it.price);
   $('#sheet').dataset.curkind = it.kind;
   document.querySelectorAll('[data-bkind]').forEach((b) => { b.classList.toggle('dark', b.dataset.bkind === it.kind); b.classList.toggle('light', b.dataset.bkind !== it.kind); });
-  $('#b-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(variants[0])}</b></div><div class="sub" style="margin:4px 2px 0">Proveri pa pritisni „Dodaj stavku".</div>`;
+  $('#b-heard').innerHTML = `<div class="heard">Čuo sam: <b>${esc(variants[0])}</b></div><div class="sub hint" style="margin:4px 2px 0">Proveri pa pritisni „Dodaj stavku".</div>`;
 }
 
 // ---------- firme za delove ----------
@@ -1081,7 +1124,7 @@ function openSupplier(id = null, backVehicle = null) {
   $('#sheet').innerHTML = `<div class="sheet">
     <button class="close" ${backVehicle ? `data-open="${esc(backVehicle)}"` : 'data-close'}>Nazad</button>
     <h1 style="font-size:28px">${f ? 'Izmeni firmu' : 'Nova firma za delove'}</h1>
-    <div class="sub">Kad u kartonu vozila pritisneš ime firme, otvara se razgovor sa njom i već upisanom porukom.</div>
+    <div class="sub hint">Kad u kartonu vozila pritisneš ime firme, otvara se razgovor sa njom i već upisanom porukom.</div>
     <label class="label" for="sup-name">Naziv firme</label><input class="field" id="sup-name" autocomplete="off" placeholder="npr. Demax Kragujevac" value="${esc(f ? f.name : '')}">
     <label class="label" for="sup-phone">Telefon (Viber / SMS / WhatsApp)</label><input class="field" id="sup-phone" inputmode="tel" placeholder="06x xxx xxxx" value="${esc(f ? f.phone : '')}">
     <label class="label">Šalji preko</label>
@@ -1162,7 +1205,7 @@ async function openPhoto(vehicleId, idx) {
     <img class="bigphoto" src="${p.dataUrl}" alt="Slika vozila">
     <button class="btn" id="ph-share" style="margin-top:12px">${ICON.share} Pošalji sliku</button>
     <button class="btn light small" id="ph-share-parts" style="margin-top:8px">Pošalji sliku + poruku za delove</button>
-    <div class="sub" style="margin-top:8px">Otvoriće se meni za deljenje: izaberi Viber (ili drugu aplikaciju), pa firmu ili osobu.</div>
+    <div class="sub hint" style="margin-top:8px">Otvoriće se meni za deljenje: izaberi Viber (ili drugu aplikaciju), pa firmu ili osobu.</div>
     <button class="btn light small" id="ph-del" style="margin-top:14px;color:#991B1B">Obriši sliku</button>
   </div>`;
   const sh = $('#sheet');
@@ -1279,7 +1322,7 @@ function viewDelovi() {
   const cat = S.catalog;
   const head = `<div class="titlerow"><h1>Delovi</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>`;
   if (!cat) {
-    return head + `<div class="sub">Ovde se biraju alternator i njegovi delovi (HC-Cargo, AS-PL), uz cenu sa Belcara.</div>
+    return head + `<div class="sub hint">Ovde se biraju alternator i njegovi delovi (HC-Cargo, AS-PL), uz cenu sa Belcara.</div>
       <div class="box"><b>Katalog još nije učitan.</b><div class="sub" style="margin:6px 0 12px">Učitaj JSON fajl sa katalogom (npr. „Alternatori_10_modela…json"). Ostaje sačuvan samo na ovom telefonu.</div>
       <button class="btn" id="cat-imp">Učitaj katalog delova</button></div>`;
   }
@@ -1320,7 +1363,7 @@ function openModel(id, filter = 'all') {
     ${groups.length ? groups.map((g) => `<h2 class="ph2">${esc(g.label)} <small>(${g.items.length})</small></h2>
       <div class="box plist">${g.items.map((it) => partRow(it, m.id)).join('')}</div>`).join('')
       : '<div class="empty">Nema delova za ovaj filter.</div>'}
-    <div class="sub" style="margin-top:14px">Cene su snimak sa Belcara (${esc(fmtDay(cat.capturedAt))}), nisu uživo. „Zamena od" znači da Belcar ima deo pod drugim brojem: proveri da li odgovara.</div>
+    <div class="sub hint" style="margin-top:14px">Cene su snimak sa Belcara (${esc(fmtDay(cat.capturedAt))}), nisu uživo. „Zamena od" znači da Belcar ima deo pod drugim brojem: proveri da li odgovara.</div>
   </div>`;
   sh.hidden = false;
   delete sh.dataset.id;
@@ -1363,7 +1406,7 @@ function openPart(id, back = '') {
         <button class="btn light paddbig" data-padd="${esc(id)}">${pq ? `✓ Dodato (${pq}) – još` : `${ICON.plus} Dodaj`}</button>
         <button class="btn" data-padd="${esc(id)}" data-pret="1">${ICON.ret} Dodaj i nazad</button>
       </div>
-      <div class="sub" style="margin:4px 0 0">„Dodaj i nazad" vraća na ${S.pickFrom === 'bill' ? 'obračun' : 'vozilo'} (${esc(firstName(pv.owner))}). U obračun ide MP cena sa Belcara.</div>` : ''}
+      <div class="sub hint" style="margin:4px 0 0">„Dodaj i nazad" vraća na ${S.pickFrom === 'bill' ? 'obračun' : 'vozilo'} (${esc(firstName(pv.owner))}). U obračun ide ${esc(priceModeText())}.</div>` : ''}
     ${it.img ? `<img class="pimg" src="${esc(it.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
     <h2>Cena na Belcaru</h2>
     ${offers.length ? offers.map(offerBox).join('') : '<div class="box"><div class="sub" style="margin:0">Belcar cena za ovaj deo nije pronađena u ovom katalogu.</div></div>'}
@@ -1406,7 +1449,7 @@ function openPicker(vid, from = S.pickFrom || 'veh') {
           <input id="pkq" placeholder="Broj alternatora, dela ili naziv…" value="${esc(S.pkquery)}" autocomplete="off">
         </label>
       </div>
-      <div class="sub" style="margin:0 0 6px">Pored dela: <b>+</b> dodaje i ostaješ ovde, <b>↩</b> dodaje i vraća na vozilo.</div>
+      <div class="sub hint" style="margin:0 0 6px">Pored dela: <b>+</b> dodaje i ostaješ ovde, <b>↩</b> dodaje i vraća na vozilo.</div>
       <div class="list" id="pkresults">${partsResults(S.pkquery)}</div>`
     : `<div class="box"><b>Katalog još nije učitan.</b><div class="sub" style="margin:6px 0 12px">Učitaj JSON fajl sa katalogom delova.</div>
         <button class="btn" id="cat-imp">Učitaj katalog delova</button></div>`}
@@ -1416,6 +1459,15 @@ function openPicker(vid, from = S.pickFrom || 'veh') {
   const sc = sh.querySelector('.sheet'); if (sc) sc.scrollTop = 0;
 }
 
+const PRICE_MODES = [['mp', 'MP cena'], ['cost', 'Nabavna'], ['markup', 'Nabavna + %']];
+function partPriceMinor(p) {
+  const mode = S.settings.partPrice;
+  if (mode === 'cost') return p.gross;
+  if (mode === 'markup') return p.gross * (1 + (Number(S.settings.markup) || 0) / 100);
+  return p.mp ?? p.gross;
+}
+const priceModeText = () => S.settings.partPrice === 'cost' ? 'nabavna cena' : S.settings.partPrice === 'markup' ? `nabavna + ${Number(S.settings.markup) || 0}%` : 'MP cena sa Belcara';
+
 async function addPartToVehicle(itemId, offerId = '') {
   const v = pickVehicle();
   const it = S.catalog && S.catalog.items[itemId];
@@ -1424,7 +1476,7 @@ async function addPartToVehicle(itemId, offerId = '') {
   const chosen = offerId ? list.find((x) => x.offer === offerId)
     : list.find((x) => x.exact && x.o.price) || list.find((x) => x.o.price) || list[0];
   const p = chosen && chosen.o.price;
-  const price = p ? Math.round((p.mp ?? p.gross) / 100) : 0;
+  const price = p ? Math.round(partPriceMinor(p) / 100) : 0;
   const sku = chosen ? chosen.o.sku : '';
   const bill = { ...billOf(v), items: [...billOf(v).items] };
   const same = bill.items.find((i) => i.cat === itemId && (i.sku || '') === sku);
@@ -1449,6 +1501,8 @@ document.addEventListener('click', (e) => {
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);
+  if (t.dataset.hints) { S.settings.hints = t.dataset.hints === '1'; saveSettings(); render(); return; }
+  if (t.dataset.pmode) { S.settings.partPrice = t.dataset.pmode; saveSettings(); render(); return; }
   if (t.dataset.padd) {
     const back = t.dataset.pret ? pickVehicle() : null;
     const from = S.pickFrom;
@@ -1537,6 +1591,7 @@ document.addEventListener('input', (e) => {
       : res.length ? res.map(vehicleCard).join('') : '<div class="empty">Ništa nije pronađeno.</div>';
   }
   if (e.target.id === 'tp') { S.settings.testPhone = e.target.value; saveSettings(); }
+  if (e.target.id === 'set-markup') { S.settings.markup = Number(e.target.value.replace(/\D/g, '')) || 0; saveSettings(); }
   if (e.target.id === 'set-shop') { S.settings.shopName = e.target.value.trim(); saveSettings(); }
   const iv = { 'set-mali-km': 'maliKm', 'set-mali-m': 'maliMonths', 'set-vel-km': 'velikiKm', 'set-vel-m': 'velikiMonths' }[e.target.id];
   if (iv) { S.settings.intervals[iv] = Number(e.target.value.replace(/\D/g, '')) || 0; saveSettings(); }

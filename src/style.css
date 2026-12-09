@@ -104,3 +104,43 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 .titlerow { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .gear { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--muted); }
 .back { height: 40px; padding: 0 12px; border: 0; background: var(--card); border-radius: 10px; font-weight: 600; margin-bottom: 12px; }
+
+/* status vozila */
+.badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.badge { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 10px; background: #E5E7EB; color: #374151; white-space: nowrap; }
+.badge.st-ceka, .stchip.on.st-ceka { background: #DBEAFE; color: #1E3A8A; }
+.badge.st-radi, .stchip.on.st-radi { background: #FFEDD5; color: #9A3412; }
+.badge.st-delovi, .stchip.on.st-delovi { background: #FEF3C7; color: #92400E; }
+.badge.st-gotovo, .stchip.on.st-gotovo { background: #DCFCE7; color: #14532D; }
+.stchip.on.st-preuzeto { background: #E5E7EB; color: #111827; }
+.badge.debt { background: #FEE2E2; color: #991B1B; }
+.badge.due { background: #EDE9FE; color: #5B21B6; }
+.badge.via-viber { background: #EDE9FE; color: #5B21B6; }
+.badge.via-sms { background: #FFEDD5; color: #9A3412; }
+.badge.via-whatsapp { background: #DCFCE7; color: #14532D; }
+.stchips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.stchip { height: 38px; padding: 0 12px; border-radius: 19px; border: 1px solid #C9CAC4; background: var(--card); font-size: 14px; font-weight: 600; color: var(--muted); }
+.stchip.on { border-color: transparent; font-weight: 700; }
+.list h2.lh { margin: 10px 0 0; font-size: 20px; }
+.list h2.lh:first-child { margin-top: 0; }
+.duebox { border-color: #C4B5FD; background: #F5F3FF; }
+
+/* obračun */
+.bi { display: flex; align-items: stretch; gap: 6px; border-bottom: 1px solid var(--line); }
+.bitem { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 9px 0; display: flex; justify-content: space-between; gap: 10px; font-size: 15px; }
+.bname { min-width: 0; overflow-wrap: anywhere; }
+.bname small { color: var(--muted); }
+.bsum { white-space: nowrap; color: var(--muted); }
+.bsum b { color: var(--ink); }
+.bdel { width: 36px; border: 0; background: none; font-size: 22px; color: #991B1B; }
+.btot { margin-top: 8px; }
+.kv.total { font-size: 18px; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+.kv.total span:first-child { color: var(--ink); font-weight: 700; }
+
+/* firme i slike */
+.btn.via-viber { background: var(--viber); }
+.btn.via-sms { background: var(--accent); }
+.btn.via-whatsapp { background: #128C4B; }
+.btn[disabled] { opacity: .45; }
+.ph { padding: 0; border: 0; background: none; border-radius: 10px; }
+.bigphoto { width: 100%; height: auto; border-radius: 14px; display: block; background: #D6D7D2; }

@@ -57,6 +57,9 @@ const S = {
   results: null,
   catalog: null,
   pquery: '',
+  pick: null,
+  pickFrom: 'veh',
+  pkquery: '',
   settings: { lang: 'sr-RS', viberPlus: true, testPhone: '', voiceMode: 'long', pause: 3, shopName: '', suppliers: [], intervals: { ...DEFAULT_INTERVALS } },
   log: []
 };
@@ -510,6 +513,7 @@ function render() {
 async function openVehicle(id) {
   const v = S.vehicles.find((x) => x.id === id);
   if (!v) return;
+  S.pick = null;
   const photos = await getPhotos(id);
   const hist = sortedHistory(v);
   const bt = billTotals(v);
@@ -536,6 +540,7 @@ async function openVehicle(id) {
       ? `<small>poslednje: ${esc(fmtDate(hist[0].date))} – ${esc(hist[0].text)}</small>` : '<small>još nema upisa</small>'}</span></button>
     <button class="btn light hbtn" data-a="bill">${ICON.money}<span>Obračun${bt.total ? ': ' + esc(fmtMoney(bt.total)) : ''}${bt.total
       ? `<small class="${billOf(v).paid ? 'good' : 'bad'}">${billOf(v).paid ? 'plaćeno' : 'nije plaćeno'}</small>` : '<small>dodaj delove i rad</small>'}</span></button>
+    <button class="btn light hbtn" data-a="pick">${ICON.cart}<span>Dodaj delove iz kataloga<small>${esc(pickSummary(v))}</small></span></button>
 
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
@@ -750,6 +755,7 @@ async function vehicleAction(a) {
   if (a === 'hdone') return openHistory(v, { text: v.work, km: v.km || '' }, null, true);
   if (a === 'hlist') return openHistoryList(v);
   if (a === 'bill') return openBill(v);
+  if (a === 'pick') { S.pkquery = ''; return openPicker(v.id, 'veh'); }
   if (a === 'rsms' || a === 'rviber') {
     const s = serviceStatus(v, S.settings.intervals).find((x) => x.due);
     if (!s) return;
@@ -787,7 +793,7 @@ async function vehicleAction(a) {
   }
 }
 
-function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; delete $('#sheet').dataset.edit; }
+function closeSheet() { S.pick = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; delete $('#sheet').dataset.edit; }
 
 const ADD_FIELDS = ['owner', 'phone', 'car', 'year', 'plate', 'km', 'work'];
 
@@ -956,6 +962,7 @@ function serviceBox(v) {
 const billVehicle = () => S.vehicles.find((x) => x.id === $('#sheet').dataset.bveh);
 
 function openBill(v, editItemId = null) {
+  S.pick = null;
   const b = billOf(v);
   const t = billTotals(v);
   const e = editItemId ? b.items.find((i) => i.id === editItemId) : null;
@@ -966,7 +973,7 @@ function openBill(v, editItemId = null) {
     <div class="sub">${esc(v.owner)} · ${esc(v.car)}</div>
     <div class="box" style="margin:0 0 10px">
       ${b.items.length ? b.items.map((i) => `<div class="bi">
-        <button class="bitem" data-bitem="${esc(i.id)}"><span class="bname">${esc(i.name)}${i.kind === 'rad' ? ' <small>(rad)</small>' : ''}</span>
+        <button class="bitem" data-bitem="${esc(i.id)}"><span class="bname">${esc(i.name)}${i.kind === 'rad' ? ' <small>(rad)</small>' : ''}${i.sku ? `<small class="bsrc">Belcar ${esc(i.sku)}${i.cost != null ? ' · nabavna ' + esc(fmtMoney(i.cost)) : ''}</small>` : ''}</span>
           <span class="bsum">${Number(i.qty) !== 1 ? esc(i.qty) + ' × ' + esc(fmtMoney(i.price)) + ' = ' : ''}<b>${esc(fmtMoney(itemSum(i)))}</b></span></button>
         <button class="bdel" data-bdel="${esc(i.id)}" aria-label="Obriši stavku">×</button></div>`).join('')
       : '<div class="sub" style="margin:0">Još nema stavki. Dodaj delove i rad ispod.</div>'}
@@ -980,6 +987,8 @@ function openBill(v, editItemId = null) {
       <button class="btn small ${b.paid ? 'light' : 'dark'}" data-paid="0">Nije plaćeno</button>
       <button class="btn small ${b.paid ? 'ok' : 'light'}" data-paid="1">✓ Plaćeno</button>
     </div>
+
+    <button class="btn light small" id="b-pick" style="margin-top:10px">${ICON.cart} Dodaj delove iz kataloga</button>
 
     <h2>${e ? 'Izmeni stavku' : 'Dodaj stavku'}</h2>
     <button class="btn dark small" id="b-voice">${ICON.mic} Izdiktiraj stavku</button>
@@ -1203,6 +1212,7 @@ function importCatalogFile() {
       S.pquery = '';
       toast(`Katalog učitan: ${cat.models.length} alternatora, ${Object.keys(cat.items).length} delova`);
       render();
+      if (S.pick) openPicker(S.pick);
     } catch (e) {
       toast('Katalog nije učitan: ' + (e.message || e), 4500);
     }
@@ -1225,11 +1235,21 @@ function priceTag(id) {
 }
 
 function partRow(it, back = '') {
-  return `<button class="prow" data-part="${esc(it.id)}" ${back ? `data-pback="${esc(back)}"` : ''}>
+  const row = `<button class="prow" data-part="${esc(it.id)}" ${back ? `data-pback="${esc(back)}"` : ''}>
     <span class="pmain"><span class="pname">${esc(it.name)}</span>
       <small>${esc(srcLabel(it.src))} ${esc(it.code)}${it.bulk ? ' · <b>BULK</b>' : ''}</small></span>
     ${priceTag(it.id)}</button>`;
+  const v = pickVehicle();
+  if (!v) return row;
+  const q = addedQty(v, it.id);
+  return `<div class="prw">${row}<button class="padd ${q ? 'on' : ''}" data-padd="${esc(it.id)}" aria-label="Dodaj deo vozilu">${q ? (q > 1 ? '✓' + q : '✓') : '+'}</button></div>`;
 }
+
+const ALL_ID = '__all';
+function allModel(cat) {
+  return { id: ALL_ID, name: 'Svi delovi', ref: '', bom: '', parts: Object.values(cat.items).filter((i) => i.kind !== 'replacement_alternator').map((i) => ({ id: i.id })) };
+}
+const findModel = (cat, id) => (id === ALL_ID ? allModel(cat) : cat.models.find((x) => x.id === id));
 
 function modelCard(m) {
   const st = modelStats(S.catalog, m);
@@ -1239,10 +1259,15 @@ function modelCard(m) {
   </button>`;
 }
 
-function partsResults() {
+function partsResults(query = S.pquery) {
   const cat = S.catalog;
-  if (!S.pquery.trim()) return `<h2 class="lh">Alternatori (${cat.models.length})</h2>` + cat.models.map(modelCard).join('');
-  const r = searchCatalog(cat, S.pquery);
+  if (!query.trim()) {
+    const n = Object.values(cat.items).filter((i) => i.kind !== 'replacement_alternator').length;
+    return `<button class="card" data-model="${ALL_ID}"><div class="row"><span class="owner" style="font-size:19px">Svi delovi</span></div>
+      <div class="row"><span class="car">${n} delova iz svih alternatora, po grupama</span></div></button>` +
+      `<h2 class="lh">Alternatori (${cat.models.length})</h2>` + cat.models.map(modelCard).join('');
+  }
+  const r = searchCatalog(cat, query);
   if (!r.models.length && !r.items.length) return '<div class="empty">Ništa nije pronađeno. Probaj broj alternatora (npr. TG15C020), broj dela ili Belcar šifru.</div>';
   return (r.models.length ? `<h2 class="lh">Alternatori (${r.models.length})</h2>` + r.models.map(modelCard).join('') : '') +
     (r.items.length ? `<h2 class="lh">Delovi (${r.items.length})</h2><div class="box plist">${r.items.map((it) => partRow(it)).join('')}</div>` : '');
@@ -1277,15 +1302,17 @@ const BOM_NOTE = {
 
 function openModel(id, filter = 'all') {
   const cat = S.catalog;
-  const m = cat && cat.models.find((x) => x.id === id);
+  const m = cat && findModel(cat, id);
   if (!m) return;
   const st = modelStats(cat, m);
+  const pv = pickVehicle();
   const groups = groupedParts(cat, m, filter);
   const sh = $('#sheet');
   sh.innerHTML = `<div class="sheet">
-    <button class="close" data-close>Zatvori</button>
+    <button class="close" ${pv ? 'data-picker' : 'data-close'}>${pv ? 'Nazad' : 'Zatvori'}</button>
     <h1 style="font-size:28px">${esc(m.name)}</h1>
     <div class="sub">${st.parts} delova · ${st.priced} sa Belcar cenom</div>
+    ${pv ? `<div class="sub pickfor">Dodaješ za: <b>${esc(pv.owner)}</b> · ${esc(pv.car)}<br><span id="pkcount">${esc(pickSummary(pv))}</span></div>` : ''}
     ${BOM_NOTE[m.bom] ? `<div class="sub warnline">${esc(BOM_NOTE[m.bom])}</div>` : ''}
     <div class="stchips">${PFILTERS.map(([k, l]) => `<button class="stchip ${filter === k ? 'on st-radi' : ''}" data-pf="${k}">${l}</button>`).join('')}</div>
     ${groups.length ? groups.map((g) => `<h2 class="ph2">${esc(g.label)} <small>(${g.items.length})</small></h2>
@@ -1307,6 +1334,8 @@ function openPart(id, back = '') {
   if (!it) return;
   const offers = offersFor(cat, id);
   const inModels = modelsOfItem(cat, id);
+  const pv = pickVehicle();
+  const pq = pv ? addedQty(pv, id) : 0;
   const offerBox = (x) => {
     const o = x.o, p = o.price;
     return `<div class="box offer">
@@ -1319,14 +1348,17 @@ function openPart(id, back = '') {
         ${p.disc != null ? `<div class="kv"><span>Rabat</span><span>${esc(p.disc)}%</span></div>` : ''}
         ${p.net != null ? `<div class="kv"><span>Nabavna bez PDV</span><span>${esc(fmtRsd(p.net))}</span></div>` : ''}
         <div class="sub" style="margin:4px 0 0">Cena od ${esc(fmtDay(p.at))}</div>` : '<div class="sub">Cena nije zabeležena.</div>'}
+      ${pv && offers.length > 1 && p ? `<button class="btn small" data-padd="${esc(id)}" data-poffer="${esc(o.id)}" style="margin-top:8px">${ICON.plus} Dodaj baš ovu šifru</button>` : ''}
       ${o.url ? `<button class="btn light small" data-web="${esc(o.url)}" style="margin-top:8px">Otvori na Belcaru</button>` : ''}
     </div>`;
   };
   const sh = $('#sheet');
   sh.innerHTML = `<div class="sheet">
-    <button class="close" ${back ? `data-model="${esc(back)}"` : 'data-close'}>Nazad</button>
+    <button class="close" ${back ? `data-model="${esc(back)}"` : pv ? 'data-picker' : 'data-close'}>Nazad</button>
     <h1 style="font-size:26px">${esc(it.name)}</h1>
     <div class="sub">${esc(srcLabel(it.src))} <b>${esc(it.code)}</b>${it.trade && it.trade !== it.code ? ' · ' + esc(it.trade) : ''} · ${esc(it.cat)}${it.bulk ? ' · BULK pakovanje' : ''}</div>
+    ${pv ? `<button class="btn paddbig" data-padd="${esc(id)}">${pq ? `✓ Dodato (${pq} kom) – dodaj još` : `${ICON.plus} Dodaj vozilu – ${esc(firstName(pv.owner))}`}</button>
+      <div class="sub" style="margin:4px 0 0">U obračun ide MP cena sa Belcara; možeš je promeniti u obračunu.</div>` : ''}
     ${it.img ? `<img class="pimg" src="${esc(it.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
     <h2>Cena na Belcaru</h2>
     ${offers.length ? offers.map(offerBox).join('') : '<div class="box"><div class="sub" style="margin:0">Belcar cena za ovaj deo nije pronađena u ovom katalogu.</div></div>'}
@@ -1343,6 +1375,67 @@ function openPart(id, back = '') {
   const sc = sh.querySelector('.sheet'); if (sc) sc.scrollTop = 0;
 }
 
+// ---------- dodavanje delova iz kataloga u vozilo ----------
+const pickVehicle = () => (S.pick ? S.vehicles.find((x) => x.id === S.pick) : null);
+const addedQty = (v, itemId) => billOf(v).items.filter((i) => i.cat === itemId).reduce((s, i) => s + (Number(i.qty) || 0), 0);
+
+function pickSummary(v) {
+  const parts = billOf(v).items.filter((i) => i.kind !== 'rad');
+  const n = parts.length, d = n % 10, dd = n % 100;
+  const word = d === 1 && dd !== 11 ? 'deo' : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? 'dela' : 'delova';
+  return n ? `u obračunu: ${n} ${word} · ${fmtMoney(billTotals(v).parts)}` : 'još nema delova u obračunu';
+}
+
+function openPicker(vid, from = S.pickFrom || 'veh') {
+  const v = S.vehicles.find((x) => x.id === vid);
+  if (!v) return;
+  S.pick = v.id;
+  S.pickFrom = from;
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="sheet">
+    <button class="close" ${from === 'bill' ? `data-billof="${esc(v.id)}"` : `data-open="${esc(v.id)}"`}>Nazad</button>
+    <h1 style="font-size:28px">Dodaj delove</h1>
+    <div class="sub">${esc(v.owner)} · ${esc(v.car)}<br><span id="pkcount">${esc(pickSummary(v))}</span></div>
+    ${S.catalog ? `<div class="searchrow">
+        <label class="searchbox">${ICON.search}
+          <input id="pkq" placeholder="Broj alternatora, dela ili naziv…" value="${esc(S.pkquery)}" autocomplete="off">
+        </label>
+      </div>
+      <div class="sub" style="margin:0 0 6px">Izaberi alternator ili „Svi delovi", pa pritisni <b>+</b> pored dela.</div>
+      <div class="list" id="pkresults">${partsResults(S.pkquery)}</div>`
+    : `<div class="box"><b>Katalog još nije učitan.</b><div class="sub" style="margin:6px 0 12px">Učitaj JSON fajl sa katalogom delova.</div>
+        <button class="btn" id="cat-imp">Učitaj katalog delova</button></div>`}
+  </div>`;
+  sh.hidden = false;
+  for (const k of ['id', 'edit', 'part', 'model', 'pf', 'bveh']) delete sh.dataset[k];
+  const sc = sh.querySelector('.sheet'); if (sc) sc.scrollTop = 0;
+}
+
+async function addPartToVehicle(itemId, offerId = '') {
+  const v = pickVehicle();
+  const it = S.catalog && S.catalog.items[itemId];
+  if (!v || !it) return;
+  const list = offersFor(S.catalog, itemId);
+  const chosen = offerId ? list.find((x) => x.offer === offerId)
+    : list.find((x) => x.exact && x.o.price) || list.find((x) => x.o.price) || list[0];
+  const p = chosen && chosen.o.price;
+  const price = p ? Math.round((p.mp ?? p.gross) / 100) : 0;
+  const sku = chosen ? chosen.o.sku : '';
+  const bill = { ...billOf(v), items: [...billOf(v).items] };
+  const same = bill.items.find((i) => i.cat === itemId && (i.sku || '') === sku);
+  if (same) same.qty = (Number(same.qty) || 0) + 1;
+  else bill.items.push({ id: 'i' + Date.now(), name: it.name, qty: 1, price, kind: 'deo', cat: it.id, code: it.code, src: it.src, sku, cost: p ? Math.round(p.gross / 100) : null });
+  v.bill = bill;
+  await saveVehicles();
+  toast(price ? `Dodato: ${it.name} · ${fmtMoney(price)}` : `Dodato: ${it.name} – nema cene, upiši je u obračunu`, 3000);
+  // osveži samo dugmad, bez ponovnog crtanja (da lista ostane gde je bila)
+  const q = addedQty(v, itemId);
+  const btns = [...document.querySelectorAll('[data-padd]')].filter((b) => b.dataset.padd === itemId && !b.dataset.poffer);
+  btns.filter((b) => b.classList.contains('padd')).forEach((b) => { b.classList.add('on'); b.textContent = q > 1 ? '✓' + q : '✓'; });
+  btns.filter((b) => b.classList.contains('paddbig')).forEach((b) => { b.textContent = `✓ Dodato (${q} kom) – dodaj još`; });
+  const c = $('#pkcount'); if (c) c.textContent = pickSummary(v);
+}
+
 // ---------- događaji ----------
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
@@ -1351,6 +1444,10 @@ document.addEventListener('click', (e) => {
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);
+  if (t.dataset.padd) return addPartToVehicle(t.dataset.padd, t.dataset.poffer || '');
+  if (t.dataset.picker !== undefined) return openPicker(S.pick);
+  if (t.dataset.billof) { const bv = S.vehicles.find((x) => x.id === t.dataset.billof); return bv && openBill(bv); }
+  if (t.id === 'b-pick') { const bv = billVehicle(); S.pkquery = ''; return bv && openPicker(bv.id, 'bill'); }
   if (t.dataset.model) { const sh = $('#sheet'); const keep = !sh.hidden && sh.dataset.model === t.dataset.model; return openModel(t.dataset.model, keep ? sh.dataset.pf || 'all' : 'all'); }
   if (t.dataset.part) { const sh = $('#sheet'); const f = sh.dataset.pf; openPart(t.dataset.part, t.dataset.pback || ''); sh.dataset.pf = f || 'all'; sh.dataset.model = t.dataset.pback || ''; return; }
   if (t.dataset.pf) return openModel($('#sheet').dataset.model, t.dataset.pf);
@@ -1420,6 +1517,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'pkq') { S.pkquery = e.target.value; $('#pkresults').innerHTML = partsResults(S.pkquery); return; }
   if (e.target.id === 'pq') { S.pquery = e.target.value; $('#presults').innerHTML = partsResults(); return; }
   if (e.target.id === 'q') {
     S.query = e.target.value;

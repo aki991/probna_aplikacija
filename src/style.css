@@ -193,3 +193,8 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 /* aktivacija */
 .devcode { font-family: 'Barlow Condensed', sans-serif; font-size: 40px; font-weight: 700; letter-spacing: 3px; text-align: center; padding: 6px 0; user-select: all; }
 #tabs[hidden] { display: none; }
+
+/* dugovanja */
+.debtamt { font-weight: 700; font-size: 18px; color: #991B1B; white-space: nowrap; }
+.debtamt.paid { color: #14532D; text-decoration: line-through; }
+.debtsbtn { margin: 0 0 4px; }

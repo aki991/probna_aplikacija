@@ -60,6 +60,8 @@ const S = {
   heard: '',
   results: null,
   catalog: null,
+  debts: [],
+  dquery: '',
   lic: { dev: '', ok: false, active: false },
   pquery: '',
   pick: null,
@@ -76,6 +78,7 @@ async function load() {
   S.settings = { ...S.settings, ...saved, intervals: { ...DEFAULT_INTERVALS, ...(saved.intervals || {}) }, suppliers: saved.suppliers || [] };
   if (!(await get('vehicles'))) await set('vehicles', S.vehicles);
   S.catalog = (await get('catalog')) || null;
+  S.debts = (await get('debts')) || [];
   await initLicense();
 }
 
@@ -395,7 +398,7 @@ async function capturePhoto() {
 async function exportAll() {
   const photos = {};
   for (const k of await keys()) if (String(k).startsWith('photos:')) photos[String(k).slice(7)] = await get(k);
-  const data = { app: 'radionica', format: 1, exportedAt: new Date().toISOString(), vehicles: S.vehicles, photos, settings: S.settings };
+  const data = { app: 'radionica', format: 1, exportedAt: new Date().toISOString(), vehicles: S.vehicles, photos, settings: S.settings, debts: S.debts };
   const json = JSON.stringify(data);
   const name = `radionica-kopija-${new Date().toISOString().slice(0, 10)}.json`;
   try {
@@ -426,6 +429,7 @@ function importAll() {
       if (!confirm(`Uvesti ${data.vehicles.length} vozila? Trenutni podaci na ovom telefonu biće zamenjeni.`)) return;
       for (const k of await keys()) if (String(k).startsWith('photos:')) await del(k);
       S.vehicles = data.vehicles;
+      if (Array.isArray(data.debts)) { S.debts = data.debts; await set('debts', S.debts); }
       await saveVehicles();
       for (const [id, list] of Object.entries(data.photos || {})) await setPhotos(id, list);
       if (data.settings) { S.settings = { ...S.settings, ...data.settings, intervals: { ...DEFAULT_INTERVALS, ...(data.settings.intervals || {}) }, suppliers: data.settings.suppliers || [] }; await saveSettings(); }
@@ -468,19 +472,23 @@ function viewPretraga() {
     </div>
     ${S.heard ? `<div class="heard">Čuo sam: <b>${esc(S.heard)}</b></div>` : ''}
     <div class="list" id="results">
-      ${res === null ? homeLists() :
+      ${res === null ? debtsCard() + homeLists() :
         res.length ? res.map(vehicleCard).join('') : '<div class="empty">Ništa nije pronađeno. Probaj samo ime ili samo marku auta.</div>'}
     </div>`;
 }
 
 // Početna bez pretrage: šta je u radionici, ko duguje i kome je vreme za servis.
+function debtsCard() {
+  const n = openDebts().length + unpaidBills().length;
+  return `<button class="btn light hbtn debtsbtn" data-tab="dugovanja">${ICON.money}<span>Dugovanja${openDebts().length ? ': <b class="bad">' + esc(fmtMoney(debtTotal())) + '</b>' : ''}
+    <small>${n ? `${openDebts().length} upisano${unpaidBills().length ? ` · ${unpaidBills().length} nenaplaćen obračun` : ''}` : 'niko ne duguje'}</small></span></button>`;
+}
+
 function homeLists() {
   const shop = S.vehicles.filter(inShop).sort((a, b) => statusOrder(a.status) - statusOrder(b.status));
-  const debt = S.vehicles.filter((v) => v.status === 'preuzeto' && owes(v));
   const due = S.vehicles.filter((v) => !inShop(v) && serviceStatus(v, S.settings.intervals).some((x) => x.due));
   let h = `<h2 class="lh">U radionici (${shop.length})</h2>` + (shop.length ? shop.map(vehicleCard).join('')
     : '<div class="sub">Nema vozila u radionici. Kad auto stigne, otvori ga i izaberi status „Čeka" ili „U radu".</div>');
-  if (debt.length) h += `<h2 class="lh">Duguju (${debt.length})</h2>` + debt.map(vehicleCard).join('');
   if (due.length) h += `<h2 class="lh">Vreme za servis (${due.length})</h2>` + due.map(vehicleCard).join('');
   return h;
 }
@@ -596,7 +604,7 @@ function render() {
   document.body.classList.toggle('nohints', S.settings.hints === false);
   $('#tabs').hidden = !S.lic.ok;
   if (!S.lic.ok) { $('#screen').innerHTML = viewAktivacija(); return; }
-  const views = { pretraga: viewPretraga, vozila: viewVozila, delovi: viewDelovi, testovi: viewTestovi };
+  const views = { pretraga: viewPretraga, vozila: viewVozila, delovi: viewDelovi, testovi: viewTestovi, dugovanja: viewDugovanja };
   $('#screen').innerHTML = views[S.tab]();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
 }
@@ -630,6 +638,9 @@ async function openVehicle(id) {
     <button class="btn light hbtn" data-a="pick">${ICON.cart}<span>Dodaj delove iz kataloga<small>${esc(pickSummary(v))}</small></span></button>
     <button class="btn light hbtn" data-a="bill">${ICON.money}<span>Obračun${bt.total ? ': ' + esc(fmtMoney(bt.total)) : ''}${bt.total
       ? `<small class="${billOf(v).paid ? 'good' : 'bad'}">${billOf(v).paid ? 'plaćeno' : 'nije plaćeno'}</small>` : '<small>dodaj delove i rad</small>'}</span></button>
+
+    <button class="btn light hbtn" data-a="debt">${ICON.money}<span>Dugovanje${vehicleDebt(v) ? ': <b class="bad">' + esc(fmtMoney(vehicleDebt(v).amount)) + '</b>' : ''}
+      <small>${vehicleDebt(v) ? 'duguje od ' + esc(fmtDate(vehicleDebt(v).date)) : 'upiši da duguje'}</small></span></button>
 
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
@@ -846,6 +857,7 @@ async function vehicleAction(a) {
   if (a === 'hdone') return openHistory(v, { text: v.work, km: v.km || '' }, null, true);
   if (a === 'hlist') return openHistoryList(v);
   if (a === 'bill') return openBill(v);
+  if (a === 'debt') return debtFromVehicle(v);
   if (a === 'pick') { S.pkquery = ''; return openPicker(v.id, 'veh'); }
   if (a === 'rsms' || a === 'rviber') {
     const s = serviceStatus(v, S.settings.intervals).find((x) => x.due);
@@ -1559,6 +1571,160 @@ async function addPartToVehicle(itemId, offerId = '') {
   const c = $('#pkcount'); if (c) c.textContent = pickSummary(v);
 }
 
+// ---------- dugovanja ----------
+// Dug može biti vezan za vozilo iz aplikacije (vehicleId) ili samo upisan (osoba koja nema vozilo u aplikaciji).
+const saveDebts = () => set('debts', S.debts);
+const openDebts = () => S.debts.filter((d) => !d.paid);
+const debtTotal = () => openDebts().reduce((s, d) => s + (Number(d.amount) || 0), 0);
+const vehicleDebt = (v) => S.debts.find((d) => !d.paid && d.vehicleId === v.id);
+
+function daysAgo(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso ? ago(iso) : '';
+  const then = new Date(+m[1], +m[2] - 1, +m[3]);
+  const t = new Date(); const today = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  const n = Math.round((today - then) / 86400000);
+  if (n <= 0) return 'danas';
+  if (n === 1) return 'juče';
+  if (n < 31) return `pre ${n} dana`;
+  return ago(iso);
+}
+
+// Obračuni preuzetih vozila koji nisu plaćeni, a još nisu upisani kao dugovanje.
+const unpaidBills = () => S.vehicles.filter((v) => v.status === 'preuzeto' && owes(v) && !vehicleDebt(v));
+
+function debtCard(d) {
+  return `<button class="card" data-debt="${esc(d.id)}">
+    <div class="row"><span class="owner">${esc(d.owner || 'Bez imena')}</span><span class="debtamt ${d.paid ? 'paid' : ''}">${esc(fmtMoney(Number(d.amount) || 0))}</span></div>
+    <div class="row"><span class="car">${esc([d.car, d.plate].filter(Boolean).join(' · ') || (d.phone || ''))}</span><span class="sub" style="margin:0">${esc(d.paid ? 'plaćeno ' + daysAgo(d.paidAt) : daysAgo(d.date))}</span></div>
+    ${d.note ? `<div class="row"><span class="work">${esc(d.note)}</span></div>` : ''}
+  </button>`;
+}
+
+function viewDugovanja() {
+  const q = normalize(S.dquery || '');
+  const match = (d) => !q || normalize([d.owner, d.car, d.plate, d.phone, d.note].join(' ')).includes(q);
+  const open = openDebts().filter(match).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const paid = S.debts.filter((d) => d.paid).filter(match).sort((a, b) => String(b.paidAt).localeCompare(String(a.paidAt))).slice(0, 30);
+  const bills = unpaidBills();
+  return `
+    <button class="back" data-tab="${S.prevTab || 'pretraga'}">← Nazad</button>
+    <h1>Dugovanja</h1>
+    <div class="sub">${openDebts().length ? `Ukupno duguju: <b class="bad">${esc(fmtMoney(debtTotal()))}</b> · ${openDebts().length} ${openDebts().length === 1 ? 'osoba' : 'upisa'}` : 'Niko ne duguje.'}</div>
+    <button class="btn" id="debt-add">${ICON.plus} Novo dugovanje</button>
+    ${S.debts.length > 5 ? `<div class="searchrow" style="margin-top:12px"><label class="searchbox">${ICON.search}<input id="dq" placeholder="Ime, auto ili tablice…" value="${esc(S.dquery || '')}" autocomplete="off"></label></div>` : ''}
+    <div class="list" id="dresults">
+      ${open.length ? open.map(debtCard).join('') : (q ? '<div class="empty">Ništa nije pronađeno.</div>' : '')}
+      ${bills.length && !q ? `<h2 class="lh">Nenaplaćeni obračuni (${bills.length})</h2>
+        <div class="sub hint" style="margin:0">Preuzeta vozila čiji obračun nije plaćen. Otvori vozilo i pritisni „Dugovanje" da ga upišeš.</div>
+        ${bills.map(vehicleCard).join('')}` : ''}
+      ${paid.length ? `<h2 class="lh">Plaćeno (${paid.length})</h2>` + paid.map(debtCard).join('') : ''}
+    </div>`;
+}
+
+// Forma: ista polja kao za vozilo + iznos, za šta, datum.
+function openDebt(id = null, pre = {}) {
+  const d = id ? S.debts.find((x) => x.id === id) : null;
+  const f = d || pre;
+  const v = f.vehicleId ? S.vehicles.find((x) => x.id === f.vehicleId) : null;
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="sheet">
+    <button class="close" ${pre.back ? `data-open="${esc(pre.back)}"` : 'data-close'}>${pre.back ? 'Nazad' : 'Zatvori'}</button>
+    <h1 style="font-size:28px">${d ? (d.paid ? 'Plaćen dug' : 'Dugovanje') : 'Novo dugovanje'}</h1>
+    ${v ? `<div class="sub">Vezano za vozilo: <b>${esc(v.owner)}</b> · ${esc(v.car)}</div>` : '<div class="sub hint">Može i za nekoga ko nema vozilo u aplikaciji.</div>'}
+    <label class="label" for="d-owner">Ime i prezime</label><input class="field" id="d-owner" autocomplete="off" value="${esc(f.owner || '')}" placeholder="npr. Marko Marković">
+    <label class="label" for="d-phone">Telefon</label><input class="field" id="d-phone" inputmode="tel" autocomplete="off" value="${esc(f.phone || '')}" placeholder="06x xxx xxxx">
+    <div class="grid2">
+      <div><label class="label" for="d-car">Auto</label><input class="field" id="d-car" autocomplete="off" value="${esc(f.car || '')}" placeholder="npr. Golf 5"></div>
+      <div><label class="label" for="d-plate">Tablice</label><input class="field" id="d-plate" autocomplete="off" value="${esc(f.plate || '')}" placeholder="npr. KG 123-AB"></div>
+    </div>
+    <div class="grid2">
+      <div><label class="label" for="d-amount">Duguje (din)</label><input class="field" id="d-amount" inputmode="numeric" autocomplete="off" value="${esc(f.amount || '')}" placeholder="npr. 12000"></div>
+      <div><label class="label" for="d-date">Od kada</label><input class="field" id="d-date" autocomplete="off" value="${esc(fmtDate(f.date || todayIso()))}" placeholder="15.03.2026"></div>
+    </div>
+    <label class="label" for="d-note">Za šta</label><textarea class="field" id="d-note" rows="2" placeholder="npr. zamena alternatora, ostao dužan pola">${esc(f.note || '')}</textarea>
+    <button class="btn" id="d-save" style="margin-top:14px">Sačuvaj</button>
+    ${d ? `
+      ${d.phone ? `<button class="btn ok" data-dcall style="margin-top:10px">${ICON.call} Pozovi ${esc(firstName(d.owner))}</button>
+        <div class="grid2" style="margin-top:8px">
+          <button class="btn small" data-dmsg="sms">${ICON.msg} SMS podsetnik</button>
+          <button class="btn viber small" data-dmsg="viber">Viber podsetnik</button>
+        </div>` : ''}
+      ${d.paid ? '<button class="btn light small" id="d-unpaid" style="margin-top:10px">Vrati kao neplaćeno</button>'
+        : '<button class="btn dark" id="d-paid" style="margin-top:10px">✓ Plaćeno</button>'}
+      ${v ? `<button class="btn light small" data-open="${esc(v.id)}" style="margin-top:10px">Otvori vozilo</button>` : ''}
+      <button class="btn light small" id="d-del" style="margin-top:10px;color:#991B1B">Obriši dugovanje</button>` : ''}
+  </div>`;
+  sh.hidden = false;
+  for (const k of ['id', 'edit', 'part', 'model', 'pf', 'bveh']) delete sh.dataset[k];
+  sh.dataset.debt = d ? d.id : '';
+  sh.dataset.dveh = f.vehicleId || '';
+  sh.dataset.dback = pre.back || '';
+  const sc = sh.querySelector('.sheet'); if (sc) sc.scrollTop = 0;
+}
+
+async function saveDebt() {
+  const sh = $('#sheet');
+  const val = (id) => ($(id).value || '').trim();
+  const owner = val('#d-owner');
+  const amount = Number(val('#d-amount').replace(/[^\d]/g, '')) || 0;
+  if (!owner) { toast('Upiši ime'); return; }
+  if (!amount) { toast('Upiši koliko duguje'); return; }
+  const date = parseDateText(val('#d-date')) || todayIso();
+  const data = { owner, phone: val('#d-phone'), car: val('#d-car'), plate: val('#d-plate'), amount, note: val('#d-note'), date, vehicleId: sh.dataset.dveh || '' };
+  const old = S.debts.find((x) => x.id === sh.dataset.debt);
+  if (old) Object.assign(old, data);
+  else S.debts.push({ id: 'd' + Date.now(), paid: false, ...data });
+  await saveDebts();
+  toast(old ? 'Dugovanje izmenjeno' : `Upisano: ${owner} duguje ${fmtMoney(amount)}`);
+  const back = sh.dataset.dback;
+  if (back) { openVehicle(back); render(); return; }
+  closeSheet();
+  render();
+}
+
+async function setDebtPaid(paid) {
+  const d = S.debts.find((x) => x.id === $('#sheet').dataset.debt);
+  if (!d) return;
+  d.paid = paid;
+  d.paidAt = paid ? todayIso() : '';
+  // ako je dug iz obračuna vozila, označi i obračun kao plaćen
+  const v = d.vehicleId && S.vehicles.find((x) => x.id === d.vehicleId);
+  if (paid && v && owes(v)) { v.bill = { ...billOf(v), paid: true }; await saveVehicles(); }
+  await saveDebts();
+  toast(paid ? `${d.owner} je platio ${fmtMoney(d.amount)}` : 'Vraćeno kao neplaćeno');
+  closeSheet();
+  render();
+}
+
+async function deleteDebt() {
+  const d = S.debts.find((x) => x.id === $('#sheet').dataset.debt);
+  if (!d || !confirm(`Obrisati dugovanje (${d.owner}, ${fmtMoney(d.amount)})?`)) return;
+  S.debts = S.debts.filter((x) => x !== d);
+  await saveDebts();
+  closeSheet();
+  render();
+}
+
+function debtReminder(kind) {
+  const d = S.debts.find((x) => x.id === $('#sheet').dataset.debt);
+  if (!d || !d.phone) return;
+  const txt = `Poštovani, podsećamo vas na dug od ${fmtMoney(d.amount)}${d.note ? ' (' + d.note + ')' : ''}${d.car ? ' za ' + d.car : ''}. Hvala!${S.settings.shopName ? '\n' + S.settings.shopName : ''}`;
+  openUrl(kind === 'sms' ? urls.sms(d.phone, txt) : urls.viber(d.phone, txt), 'Podsetnik');
+}
+
+// Iz kartona vozila: otvori postojeći dug ili napravi novi sa podacima vozila.
+function debtFromVehicle(v) {
+  const ex = vehicleDebt(v);
+  if (ex) return openDebt(ex.id);
+  const unpaid = owes(v) ? billTotals(v).total : 0;
+  const items = billOf(v).items.map((i) => i.name.split(' — ')[0]).slice(0, 3).join(', ');
+  openDebt(null, {
+    owner: v.owner, phone: v.phone, car: [v.car, v.year].filter(Boolean).join(' '), plate: v.plate,
+    amount: unpaid || '', note: v.work || items || '', vehicleId: v.id, back: v.id
+  });
+}
+
 // ---------- događaji ----------
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
@@ -1567,10 +1733,18 @@ document.addEventListener('click', (e) => {
   if (t.id === 'lic-share') return shareDeviceCode();
   if (t.id === 'lic-copy') return copyDeviceCode();
   if (!S.lic.ok) return;
-  if (t.dataset.tab) { if (t.dataset.tab === 'testovi' && S.tab !== 'testovi') S.prevTab = S.tab; S.tab = t.dataset.tab; closeSheet(); render(); $('#screen').scrollTop = 0; return; }
+  if (t.dataset.tab) { if (['testovi', 'dugovanja'].includes(t.dataset.tab) && !['testovi', 'dugovanja'].includes(S.tab)) S.prevTab = S.tab; S.tab = t.dataset.tab; closeSheet(); render(); $('#screen').scrollTop = 0; return; }
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);
+  if (t.id === 'debt-add') return openDebt(null, {});
+  if (t.dataset.debt) return openDebt(t.dataset.debt);
+  if (t.id === 'd-save') return saveDebt();
+  if (t.id === 'd-paid') return setDebtPaid(true);
+  if (t.id === 'd-unpaid') return setDebtPaid(false);
+  if (t.id === 'd-del') return deleteDebt();
+  if (t.dataset.dmsg) return debtReminder(t.dataset.dmsg);
+  if (t.dataset.dcall !== undefined) { const d = S.debts.find((x) => x.id === $('#sheet').dataset.debt); return d && openUrl(urls.call(d.phone), 'Poziv'); }
   if (t.dataset.hints) { S.settings.hints = t.dataset.hints === '1'; saveSettings(); render(); return; }
   if (t.dataset.pmode) { S.settings.partPrice = t.dataset.pmode; saveSettings(); render(); return; }
   if (t.dataset.padd) {
@@ -1650,6 +1824,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'dq') { S.dquery = e.target.value; const pos = e.target.selectionStart; render(); const el = $('#dq'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } return; }
   if (e.target.id === 'pkq') { S.pkquery = e.target.value; $('#pkresults').innerHTML = partsResults(S.pkquery); return; }
   if (e.target.id === 'pq') { S.pquery = e.target.value; $('#presults').innerHTML = partsResults(); return; }
   if (e.target.id === 'q') {
@@ -1657,7 +1832,7 @@ document.addEventListener('input', (e) => {
     S.heard = '';
     S.results = null;
     const res = S.query ? search(S.vehicles, S.query).results : null;
-    $('#results').innerHTML = res === null ? homeLists()
+    $('#results').innerHTML = res === null ? debtsCard() + homeLists()
       : res.length ? res.map(vehicleCard).join('') : '<div class="empty">Ništa nije pronađeno.</div>';
   }
   if (e.target.id === 'tp') { S.settings.testPhone = e.target.value; saveSettings(); }
@@ -1671,7 +1846,7 @@ document.addEventListener('input', (e) => {
 function goBack() {
   if (!$('#listen').hidden) { $('#lcancel')?.click(); return true; }
   if (!$('#sheet').hidden) { const b = $('#sheet .close'); if (b) b.click(); else closeSheet(); return true; }
-  if (S.tab === 'testovi') { S.tab = S.prevTab || 'pretraga'; render(); return true; }
+  if (S.tab === 'testovi' || S.tab === 'dugovanja') { S.tab = S.prevTab || 'pretraga'; render(); return true; }
   if (S.tab !== 'pretraga') { S.tab = 'pretraga'; render(); return true; }
   return false;
 }

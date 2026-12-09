@@ -12,7 +12,7 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 
 #app { display: flex; flex-direction: column; height: 100%; }
 #screen { flex: 1; overflow-y: auto; padding: calc(var(--top) + 16px) 16px 24px; }
-#tabs { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--card); border-top: 1px solid var(--line); padding-bottom: var(--bottom); }
+#tabs { display: grid; grid-template-columns: repeat(2, 1fr); background: var(--card); border-top: 1px solid var(--line); padding-bottom: var(--bottom); }
 #tabs button { height: 64px; border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 13px; font-weight: 600; color: var(--muted); }
 #tabs button.on { color: var(--accent); font-weight: 700; }
 
@@ -99,3 +99,8 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 .hbtn { justify-content: flex-start; text-align: left; height: auto; min-height: 56px; padding: 10px 14px; margin-bottom: 12px; }
 .hbtn span { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .hbtn small { font-size: 13px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* zupčanik za podešavanja u naslovu */
+.titlerow { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.gear { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--muted); }
+.back { height: 40px; padding: 0 12px; border: 0; background: var(--card); border-radius: 10px; font-weight: 600; margin-bottom: 12px; }

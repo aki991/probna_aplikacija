@@ -28,7 +28,8 @@ const ICON = {
   cart: '<svg viewBox="0 0 24 24"><path d="M3 7h18l-2 11H5zM8 7V5a4 4 0 0 1 8 0v2"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
-  hist: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
+  hist: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 };
 
 const SEED = [
@@ -354,7 +355,7 @@ function vehicleCard(v) {
 function viewPretraga() {
   const res = S.results ?? (S.query ? search(S.vehicles, S.query).results : null);
   return `
-    <h1>Pretraga</h1>
+    <div class="titlerow"><h1>Pretraga</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>
     <div class="sub">Pritisni mikrofon i reci, npr. „nađi Opel Astru od Dragana Stefanovića", „pozovi Marka" ili „ubaci novi auto, vlasnik …, auto …, godište …, treba …".</div>
     <div class="searchrow">
       <label class="searchbox">${ICON.search}
@@ -372,7 +373,7 @@ function viewPretraga() {
 function viewVozila() {
   const list = [...S.vehicles].sort((a, b) => a.owner.localeCompare(b.owner, 'sr'));
   return `
-    <h1>Vozila</h1>
+    <div class="titlerow"><h1>Vozila</h1><button class="gear" data-tab="testovi" aria-label="Podešavanja i testovi">${ICON.gear}</button></div>
     <div class="sub">${S.vehicles.length} vozila · sve je sačuvano samo na ovom telefonu</div>
     <button class="btn" id="add">${ICON.plus} Dodaj vozilo</button>
     <div class="list">${list.map(vehicleCard).join('')}</div>`;
@@ -381,8 +382,9 @@ function viewVozila() {
 function viewTestovi() {
   const s = S.settings;
   return `
-    <h1>Testovi</h1>
-    <div class="sub">Ovde proveravaš da li sve radi na tvom telefonu.</div>
+    <button class="back" data-tab="${S.prevTab || 'pretraga'}">← Nazad</button>
+    <h1>Podešavanja i testovi</h1>
+    <div class="sub">Glas, rezervna kopija podataka i provera da li sve radi na telefonu.</div>
 
     <h2>1. Glas</h2>
     <label class="label">Jezik prepoznavanja</label>
@@ -849,7 +851,7 @@ async function camTest() {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
   if (!t) { if (e.target.id === 'sheet') closeSheet(); return; }
-  if (t.dataset.tab) { S.tab = t.dataset.tab; closeSheet(); render(); $('#screen').scrollTop = 0; return; }
+  if (t.dataset.tab) { if (t.dataset.tab === 'testovi' && S.tab !== 'testovi') S.prevTab = S.tab; S.tab = t.dataset.tab; closeSheet(); render(); $('#screen').scrollTop = 0; return; }
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);

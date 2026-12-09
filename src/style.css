@@ -175,3 +175,12 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 .paddbig { margin-top: 10px; }
 .pickfor { background: #DBEAFE; color: #1E3A8A; border-radius: 10px; padding: 8px 10px; }
 .bsrc { display: block; color: var(--muted); font-size: 12px; }
+
+/* karton: alatke gore desno, "dodaj i nazad" */
+.vtools { float: right; display: flex; gap: 6px; align-items: center; margin-left: 8px; }
+.vtools .close { float: none; }
+.iconbtn { width: 40px; height: 40px; border-radius: 10px; border: 0; background: var(--card); display: flex; align-items: center; justify-content: center; color: var(--ink); }
+.iconbtn.dark { background: var(--ink); color: #fff; }
+.iconbtn svg, .pret svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pret { flex: none; width: 44px; height: 44px; border-radius: 22px; border: 0; background: #14532D; color: #fff; display: flex; align-items: center; justify-content: center; }
+.prw .padd { margin-right: 0; }

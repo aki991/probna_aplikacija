@@ -27,7 +27,8 @@ const ICON = {
   cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   cart: '<svg viewBox="0 0 24 24"><path d="M3 7h18l-2 11H5zM8 7V5a4 4 0 0 1 8 0v2"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
-  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>'
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
+  hist: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
 };
 
 const SEED = [
@@ -448,12 +449,11 @@ function render() {
 }
 
 // ---------- karton vozila ----------
-async function openVehicle(id, allHist = false) {
+async function openVehicle(id) {
   const v = S.vehicles.find((x) => x.id === id);
   if (!v) return;
   const photos = await getPhotos(id);
   const hist = sortedHistory(v);
-  const shown = allHist ? hist : hist.slice(0, 5);
   $('#sheet').innerHTML = `<div class="sheet">
     <button class="close" data-close>Zatvori</button>
     <div class="owner" style="font-size:26px">${esc(v.owner)}</div>
@@ -470,17 +470,8 @@ async function openVehicle(id, allHist = false) {
     </div>
     <div id="v-heard"></div>
 
-    <label class="label">Istorija radova (${hist.length})</label>
-    ${serviceSummary(hist)}
-    <div class="hist">${shown.length ? shown.map((h) => `<button class="hrow" data-h="${esc(h.id)}">
-        <span class="hmeta"><b>${esc(fmtDate(h.date))}</b>${h.km ? ' · ' + esc(fmtKm(h.km)) : ''}</span>
-        <span class="htext">${esc(h.text)}</span></button>`).join('')
-      : '<div class="sub" style="margin:0">Još nema upisa. Dodaj šta je ranije rađeno na ovom autu.</div>'}</div>
-    ${hist.length > shown.length ? `<button class="btn light small" data-a="hall" style="margin-top:8px">Prikaži sve (${hist.length})</button>` : ''}
-    <div class="grid2" style="margin:8px 0 14px">
-      <button class="btn light small" data-a="hadd">${ICON.plus} Dodaj upis</button>
-      <button class="btn dark small" data-a="hvoice">${ICON.mic} Dodaj glasom</button>
-    </div>
+    <button class="btn light hbtn" data-a="hlist">${ICON.hist}<span>Istorija radova (${hist.length})${hist.length
+      ? `<small>poslednje: ${esc(fmtDate(hist[0].date))} – ${esc(hist[0].text)}</small>` : '<small>još nema upisa</small>'}</span></button>
 
     <button class="btn ok" data-a="call">${ICON.call} Pozovi ${esc(firstName(v.owner))}</button>
 
@@ -568,12 +559,37 @@ function serviceSummary(hist) {
   return rows ? `<div class="box" style="margin:0 0 8px">${rows}</div>` : '';
 }
 
+// Poseban prozor sa celom istorijom vozila.
+function openHistoryList(v) {
+  const hist = sortedHistory(v);
+  $('#sheet').innerHTML = `<div class="sheet">
+    <button class="close" data-open="${esc(v.id)}">Nazad</button>
+    <h1 style="font-size:28px">Istorija radova</h1>
+    <div class="sub">${esc(v.owner)} · ${esc(v.car)}${v.km ? ' · ' + esc(fmtKm(v.km)) : ''}</div>
+    ${serviceSummary(hist)}
+    <div class="grid2" style="margin:8px 0 12px">
+      <button class="btn small" id="hl-add">${ICON.plus} Dodaj upis</button>
+      <button class="btn dark small" id="hl-voice">${ICON.mic} Dodaj glasom</button>
+    </div>
+    <div class="hist">${hist.length ? hist.map((h) => `<button class="hrow" data-h="${esc(h.id)}">
+        <span class="hmeta"><b>${esc(fmtDate(h.date))}</b>${h.km ? ' · ' + esc(fmtKm(h.km)) : ''}</span>
+        <span class="htext">${esc(h.text)}</span></button>`).join('')
+      : '<div class="sub" style="margin:0">Još nema upisa. Dodaj šta je ranije rađeno na ovom autu.</div>'}</div>
+  </div>`;
+  const sh = $('#sheet');
+  sh.hidden = false;
+  delete sh.dataset.id;
+  delete sh.dataset.edit;
+  sh.dataset.hveh = v.id;
+  sh.scrollTop = 0;
+}
+
 // Forma za upis u istoriju (nov upis, izmena upisa, ili "Završeno" za trenutni posao).
 function openHistory(v, pre = null, entryId = null, clearWork = false) {
   const e = entryId ? (v.history || []).find((x) => x.id === entryId) : null;
   const init = e || { text: pre?.text || '', km: pre?.km || v.km || '', date: pre?.date || todayIso() };
   $('#sheet').innerHTML = `<div class="sheet">
-    <button class="close" data-open="${esc(v.id)}">Nazad</button>
+    <button class="close" id="h-back">Nazad</button>
     <h1 style="font-size:28px">${e ? 'Izmeni upis' : 'Upis u istoriju'}</h1>
     <div class="sub">${esc(v.owner)} · ${esc(v.car)}</div>
     <button class="btn dark small" id="h-voice">${ICON.mic} Izdiktiraj</button>
@@ -634,7 +650,13 @@ async function saveHistory() {
   await saveVehicles();
   render();
   toast(e ? 'Upis izmenjen' : 'Upisano u istoriju');
-  openVehicle(v.id);
+  historyBack(v);
+}
+
+// "Završeno" se vraća u karton, sve ostalo u prozor istorije.
+function historyBack(v) {
+  if ($('#sheet').dataset.hclear) openVehicle(v.id);
+  else openHistoryList(v);
 }
 
 async function deleteHistory() {
@@ -644,7 +666,7 @@ async function deleteHistory() {
   v.history = (v.history || []).filter((x) => x.id !== sh.dataset.hentry);
   await saveVehicles();
   toast('Upis obrisan');
-  openVehicle(v.id);
+  historyBack(v);
 }
 
 async function vehicleAction(a) {
@@ -654,9 +676,7 @@ async function vehicleAction(a) {
   if (a === 'edit') return openAdd(null, v);
   if (a === 'voice') return voiceEdit(v);
   if (a === 'hdone') return openHistory(v, { text: v.work, km: v.km || '' }, null, true);
-  if (a === 'hadd') return openHistory(v);
-  if (a === 'hvoice') return voiceHistory(v);
-  if (a === 'hall') return openVehicle(v.id, true);
+  if (a === 'hlist') return openHistoryList(v);
   const done = $('#done')?.value || '';
   const parts = $('#parts')?.value || '';
   if (a === 'call') return openUrl(urls.call(v.phone), 'Poziv');
@@ -833,7 +853,11 @@ document.addEventListener('click', (e) => {
   if (t.dataset.open) return openVehicle(t.dataset.open);
   if (t.dataset.close !== undefined) return closeSheet();
   if (t.dataset.a) return vehicleAction(t.dataset.a);
-  if (t.dataset.h) { const v = S.vehicles.find((x) => x.id === $('#sheet').dataset.id); return v && openHistory(v, null, t.dataset.h); }
+  const hv = S.vehicles.find((x) => x.id === $('#sheet').dataset.hveh);
+  if (t.dataset.h) return hv && openHistory(hv, null, t.dataset.h);
+  if (t.id === 'hl-add') return hv && openHistory(hv);
+  if (t.id === 'hl-voice') return hv && voiceHistory(hv);
+  if (t.id === 'h-back') return hv && historyBack(hv);
   if (t.dataset.chip) {
     const el = $('#h-text');
     const c = t.dataset.chip;
@@ -843,7 +867,7 @@ document.addEventListener('click', (e) => {
   }
   if (t.id === 'h-save') return saveHistory();
   if (t.id === 'h-del') return deleteHistory();
-  if (t.id === 'h-voice') { const v = S.vehicles.find((x) => x.id === $('#sheet').dataset.hveh); return v && voiceHistory(v); }
+  if (t.id === 'h-voice') return hv && voiceHistory(hv);
   if (t.id === 'mic') return voiceSearch();
   if (t.id === 'add') return openAdd();
   if (t.id === 'f-save') return saveAdd();

@@ -208,3 +208,7 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 /* naziv i logo */
 .brand { display: flex; align-items: center; gap: 10px; margin: 6px 0 14px; font-family: 'Barlow Condensed', sans-serif; font-size: 22px; font-weight: 700; }
 .brand img { width: 44px; height: 44px; border-radius: 10px; }
+
+/* servisna nalepnica */
+.stkimg { background: transparent; max-width: 440px; margin: 0 auto; }
+#stk-nextf[hidden] { display: none; }

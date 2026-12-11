@@ -19,6 +19,7 @@ import { parseVehicle, parseEdit, isAddCommand, parseHistory, isHistoryCommand, 
 import { STATUSES, statusLabel, inShop, statusOrder, billOf, billTotals, itemSum, fmtMoney, owes, parseItem,
   DEFAULT_INTERVALS, serviceStatus, reminderText, VIA, supplierUrl } from './shop.js';
 import { deviceCode, verifyActivation } from './license.js';
+import { workItems, wantsNext, nextService, drawSticker } from './sticker.js';
 import { importCatalog, offersFor, priceOf, modelStats, groupedParts, searchCatalog, modelsOfItem, fmtRsd, fmtDay, srcLabel } from './parts.js';
 
 const isNative = Capacitor.isNativePlatform();
@@ -38,6 +39,7 @@ const ICON = {
   pen: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>',
   ret: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>',
   money: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M7 9v.01M17 15v.01"/></svg>',
+  tag: '<svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/></svg>',
   share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 };
@@ -712,6 +714,7 @@ async function openVehicle(id) {
       <button class="btn" data-a="sms">${ICON.msg} SMS</button>
       <button class="btn viber" data-a="viber">Viber</button>
     </div>
+    <button class="btn light hbtn" data-a="sticker" style="margin-top:8px">${ICON.tag}<span>Servisna nalepnica<small>slika za vlasnika – Viber ili druga aplikacija</small></span></button>
 
     <label class="label" for="parts">Naruči delove</label>
     ${S.settings.partsTpls.length > 1 ? `<div class="stchips tplchips">${S.settings.partsTpls.map((t, i) => `<button class="stchip ${i === 0 ? 'on' : ''}" data-ptpl="${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div>` : ''}
@@ -929,6 +932,7 @@ async function vehicleAction(a) {
     return openUrl(a === 'rsms' ? urls.sms(v.phone, txt) : urls.viber(v.phone, txt), 'Podsetnik');
   }
   if (a === 'sendphotos') return sharePhotos(await getPhotos(id), '');
+  if (a === 'sticker') return openSticker(v);
   const done = $('#done')?.value || '';
   const parts = $('#parts')?.value || '';
   if (a === 'call') return openUrl(urls.call(v.phone), 'Poziv');
@@ -1316,18 +1320,19 @@ function sendToSupplier(supId) {
 }
 
 // ---------- slike: pregled i slanje ----------
-async function sharePhotos(list, text = '') {
+async function sharePhotos(list, text = '', base = 'slika') {
   if (!list.length) return;
+  const ext = (p) => (/^data:image\/png/.test(p.dataUrl) ? 'png' : 'jpg');
   try {
     if (isNative) {
       const files = [];
       for (let i = 0; i < list.length; i++) {
-        const w = await Filesystem.writeFile({ path: `slika-${Date.now()}-${i + 1}.jpg`, data: list[i].dataUrl.split(',')[1], directory: Directory.Cache });
+        const w = await Filesystem.writeFile({ path: `${base}-${Date.now()}-${i + 1}.${ext(list[i])}`, data: list[i].dataUrl.split(',')[1], directory: Directory.Cache });
         files.push(w.uri);
       }
       await Share.share({ files, ...(text ? { text } : {}), dialogTitle: 'Pošalji sliku' });
     } else {
-      list.forEach((p, i) => { const a = document.createElement('a'); a.href = p.dataUrl; a.download = `slika-${i + 1}.jpg`; a.click(); });
+      list.forEach((p, i) => { const a = document.createElement('a'); a.href = p.dataUrl; a.download = `${base}-${i + 1}.${ext(p)}`; a.click(); });
     }
   } catch (e) {
     if (!/cancel/i.test(String(e.message || e))) toast('Slanje: ' + (e.message || e));
@@ -1374,6 +1379,114 @@ async function deletePhoto() {
   await setPhotos(id, photos);
   toast('Slika obrisana');
   openVehicle(id);
+}
+
+// ---------- servisna nalepnica ----------
+// Popuni se sama iz posla / poslednjeg upisa u istoriju i delova iz obračuna; majstor ispravi pa pošalje sliku.
+let STK = null;
+let stkTimer = 0;
+
+async function openSticker(v) {
+  const last = sortedHistory(v)[0];
+  const fromWork = !!String(v.work || '').trim();
+  const useLast = !fromWork && last;
+  const items = workItems(fromWork ? v.work : useLast ? last.text : '', billOf(v).items);
+  const date = useLast ? fmtDate(last.date) : fmtDate(todayIso());
+  const km = String((useLast ? last.km || v.km : v.km) || '').replace(/\D/g, '');
+  const nx = nextService(km, date, S.settings.intervals);
+  STK = { vid: v.id, items: items.join('\n'), note: '', date, km, showNext: wantsNext(items), nextKm: nx.km, nextDate: nx.date, nextTouched: false, dataUrl: '' };
+  const field = (id, label, val, attrs = '') => `<div><label class="label" for="${id}">${label}</label><input class="field" id="${id}" value="${esc(val)}" autocomplete="off" ${attrs}></div>`;
+  $('#sheet').innerHTML = `<div class="sheet">
+    <button class="close" data-open="${esc(v.id)}">Nazad</button>
+    <h1 style="font-size:28px">Servisna nalepnica</h1>
+    <div class="sub">${esc(v.owner)} · ${esc(v.car)}</div>
+    <img class="bigphoto stkimg" id="stk-img" alt="Servisna nalepnica">
+    <button class="btn" id="stk-share" style="margin-top:12px">${ICON.share} Pošalji nalepnicu</button>
+    <div class="sub hint" style="margin-top:8px">Otvoriće se meni za deljenje: izaberi Viber (ili drugu aplikaciju), pa vlasnika. Ispod možeš da ispraviš šta piše – slika se odmah menja.</div>
+
+    <label class="label" for="stk-items">Urađeno (svaki red je jedna stavka)</label>
+    <textarea class="field" id="stk-items" rows="${Math.max(4, items.length + 1)}" placeholder="npr. Mali servis&#10;Filter ulja&#10;Filter vazduha">${esc(STK.items)}</textarea>
+    <label class="label" for="stk-note">Napomena</label>
+    <textarea class="field" id="stk-note" rows="2" placeholder="npr. Prednje pločice na 30%, menjati uskoro"></textarea>
+    <div class="grid2">
+      ${field('stk-date', 'Datum', STK.date)}
+      ${field('stk-km', 'Kilometraža', STK.km, 'inputmode="numeric" placeholder="npr. 182450"')}
+    </div>
+
+    <label class="label">Sledeći servis na nalepnici</label>
+    <div class="grid2">
+      <button class="btn small ${STK.showNext ? 'dark' : 'light'}" data-stknext="1">Prikaži</button>
+      <button class="btn small ${STK.showNext ? 'light' : 'dark'}" data-stknext="0">Ukloni</button>
+    </div>
+    <div id="stk-nextf" ${STK.showNext ? '' : 'hidden'}>
+      <div class="grid2">
+        ${field('stk-nkm', 'Na kilometraži', STK.nextKm, 'inputmode="numeric"')}
+        ${field('stk-ndate', 'ili do (mesec)', STK.nextDate, 'placeholder="npr. 12.2027."')}
+      </div>
+      <div class="sub hint" style="margin-top:8px">Računa se iz podešavanja (mali servis: ${esc(fmtKm(S.settings.intervals.maliKm))} ili ${esc(S.settings.intervals.maliMonths)} meseci). Obriši polje koje ne treba.</div>
+    </div>
+  </div>`;
+  const sh = $('#sheet');
+  sh.hidden = false;
+  delete sh.dataset.id;
+  delete sh.dataset.edit;
+  sh.dataset.stk = v.id;
+  await refreshSticker();
+}
+
+function stickerData() {
+  const v = S.vehicles.find((x) => x.id === STK.vid) || {};
+  return {
+    title: 'Majstor Canko',
+    subtitle: String(S.settings.shopName || '').replace(/^\s*majstor\s+[cčć]anko[\s,.;:–-]*/i, '').trim(),
+    car: v.car || '',
+    plate: v.plate || '',
+    date: STK.date.trim(),
+    km: STK.km ? fmtKm(STK.km) : '',
+    items: STK.items.split('\n').map((x) => x.replace(/^[\s\-–•*✓✔]+/, '').trim()).filter(Boolean),
+    note: STK.note.trim(),
+    showNext: STK.showNext,
+    nextKm: STK.nextKm ? fmtKm(STK.nextKm) : '',
+    nextDate: STK.nextDate.trim()
+  };
+}
+
+async function refreshSticker() {
+  clearTimeout(stkTimer);
+  if (!STK) return;
+  const c = await drawSticker(stickerData());
+  STK.dataUrl = c.toDataURL('image/png');
+  const img = $('#stk-img');
+  if (img) img.src = STK.dataUrl;
+}
+const scheduleSticker = () => { clearTimeout(stkTimer); stkTimer = setTimeout(refreshSticker, 250); };
+
+function stickerInput(el) {
+  const k = { 'stk-items': 'items', 'stk-note': 'note', 'stk-date': 'date', 'stk-km': 'km', 'stk-nkm': 'nextKm', 'stk-ndate': 'nextDate' }[el.id];
+  if (!k) return;
+  STK[k] = ['km', 'nextKm'].includes(k) ? el.value.replace(/\D/g, '') : el.value;
+  if (k === 'nextKm' || k === 'nextDate') STK.nextTouched = true;
+  if ((k === 'km' || k === 'date') && !STK.nextTouched) {
+    const nx = nextService(STK.km, STK.date, S.settings.intervals);
+    STK.nextKm = nx.km; STK.nextDate = nx.date;
+    if ($('#stk-nkm')) $('#stk-nkm').value = nx.km;
+    if ($('#stk-ndate')) $('#stk-ndate').value = nx.date;
+  }
+  scheduleSticker();
+}
+
+function stickerNext(show) {
+  STK.showNext = show;
+  document.querySelectorAll('[data-stknext]').forEach((b) => { const on = (b.dataset.stknext === '1') === show; b.classList.toggle('dark', on); b.classList.toggle('light', !on); });
+  $('#stk-nextf').hidden = !show;
+  refreshSticker();
+}
+
+async function shareSticker() {
+  if (!STK) return;
+  await refreshSticker();
+  const v = S.vehicles.find((x) => x.id === STK.vid);
+  return sharePhotos([{ dataUrl: STK.dataUrl }], '', 'nalepnica-' + normalize(v?.plate || v?.owner || '').replace(/\s+/g, '-'));
 }
 
 // ---------- delovi (katalog HC-Cargo / AS-PL sa Belcar cenama) ----------
@@ -1956,6 +2069,8 @@ document.addEventListener('click', (e) => {
   if (t.id === 'sup-del') return deleteSupplier();
   if (t.id === 'ph-share' || t.id === 'ph-share-parts') return sharePhotoFromViewer(t.id === 'ph-share-parts');
   if (t.id === 'ph-del') return deletePhoto();
+  if (t.dataset.stknext) return STK && stickerNext(t.dataset.stknext === '1');
+  if (t.id === 'stk-share') return shareSticker();
   if (t.dataset.bitem) return openBill(billVehicle(), t.dataset.bitem);
   if (t.dataset.bdel) return deleteBillItem(t.dataset.bdel);
   if (t.dataset.bkind) { $('#sheet').dataset.curkind = t.dataset.bkind; document.querySelectorAll('[data-bkind]').forEach((b) => { b.classList.toggle('dark', b === t); b.classList.toggle('light', b !== t); }); return; }
@@ -2009,6 +2124,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (STK && String(e.target.id).startsWith('stk-')) return stickerInput(e.target);
   if (e.target.id === 'dq') { S.dquery = e.target.value; const pos = e.target.selectionStart; render(); const el = $('#dq'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } return; }
   if (e.target.id === 'pkq') { S.pkquery = e.target.value; $('#pkresults').innerHTML = partsResults(S.pkquery); return; }
   if (e.target.id === 'pq') { S.pquery = e.target.value; $('#presults').innerHTML = partsResults(); return; }

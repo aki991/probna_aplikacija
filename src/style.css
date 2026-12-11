@@ -212,3 +212,7 @@ input.field:focus, textarea.field:focus { border-color: var(--ink); border-width
 /* servisna nalepnica */
 .stkimg { background: transparent; max-width: 440px; margin: 0 auto; }
 #stk-nextf[hidden] { display: none; }
+.chkrow { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-top: 14px; font-weight: 600; cursor: pointer; }
+.chkrow input { width: 28px; height: 28px; accent-color: var(--accent); flex-shrink: 0; margin: 0; }
+.chkrow span { display: flex; flex-direction: column; }
+.chkrow small { font-size: 13px; font-weight: 500; color: var(--muted); }

@@ -19,7 +19,7 @@ import { parseVehicle, parseEdit, isAddCommand, parseHistory, isHistoryCommand, 
 import { STATUSES, statusLabel, inShop, statusOrder, billOf, billTotals, itemSum, fmtMoney, owes, parseItem,
   DEFAULT_INTERVALS, serviceStatus, reminderText, VIA, supplierUrl } from './shop.js';
 import { deviceCode, verifyActivation } from './license.js';
-import { workItems, wantsNext, nextService, drawSticker } from './sticker.js';
+import { workItems, wantsNext, nextService, drawSticker, parseStickerVoice, applyStickerVoice } from './sticker.js';
 import { importCatalog, offersFor, priceOf, modelStats, groupedParts, searchCatalog, modelsOfItem, fmtRsd, fmtDay, srcLabel } from './parts.js';
 
 const isNative = Capacitor.isNativePlatform();
@@ -1394,7 +1394,7 @@ async function openSticker(v) {
   const date = useLast ? fmtDate(last.date) : fmtDate(todayIso());
   const km = String((useLast ? last.km || v.km : v.km) || '').replace(/\D/g, '');
   const nx = nextService(km, date, S.settings.intervals);
-  STK = { vid: v.id, items: items.join('\n'), note: '', date, km, showNext: wantsNext(items), nextKm: nx.km, nextDate: nx.date, nextTouched: false, dataUrl: '' };
+  STK = { vid: v.id, items: items.join('\n'), note: '', date, km, showNext: wantsNext(items), nextKm: nx.km, nextDate: nx.date, nextTouched: false, nextChosen: false, dataUrl: '' };
   const field = (id, label, val, attrs = '') => `<div><label class="label" for="${id}">${label}</label><input class="field" id="${id}" value="${esc(val)}" autocomplete="off" ${attrs}></div>`;
   $('#sheet').innerHTML = `<div class="sheet">
     <button class="close" data-open="${esc(v.id)}">Nazad</button>
@@ -1403,6 +1403,10 @@ async function openSticker(v) {
     <img class="bigphoto stkimg" id="stk-img" alt="Servisna nalepnica">
     <button class="btn" id="stk-share" style="margin-top:12px">${ICON.share} Pošalji nalepnicu</button>
     <div class="sub hint" style="margin-top:8px">Otvoriće se meni za deljenje: izaberi Viber (ili drugu aplikaciju), pa vlasnika. Ispod možeš da ispraviš šta piše – slika se odmah menja.</div>
+
+    <button class="btn dark" id="stk-voice" style="margin-top:14px">${ICON.mic} Popuni glasom</button>
+    <div class="sub hint" style="margin:6px 0 0">Reci npr. „mali servis, filter vazduha, pločice", „kilometraža 180 hiljada", „napomena …", „sledeći servis" ili „obriši poslednje".</div>
+    <div id="stk-heard"></div>
 
     <label class="label" for="stk-items">Urađeno (svaki red je jedna stavka)</label>
     <textarea class="field" id="stk-items" rows="${Math.max(4, items.length + 1)}" placeholder="npr. Mali servis&#10;Filter ulja&#10;Filter vazduha">${esc(STK.items)}</textarea>
@@ -1413,11 +1417,8 @@ async function openSticker(v) {
       ${field('stk-km', 'Kilometraža', STK.km, 'inputmode="numeric" placeholder="npr. 182450"')}
     </div>
 
-    <label class="label">Sledeći servis na nalepnici</label>
-    <div class="grid2">
-      <button class="btn small ${STK.showNext ? 'dark' : 'light'}" data-stknext="1">Prikaži</button>
-      <button class="btn small ${STK.showNext ? 'light' : 'dark'}" data-stknext="0">Ukloni</button>
-    </div>
+    <label class="chkrow" for="stk-next"><input type="checkbox" id="stk-next" ${STK.showNext ? 'checked' : ''}>
+      <span>Sledeći servis na nalepnici<small>štikliraj posle malog ili velikog servisa</small></span></label>
     <div id="stk-nextf" ${STK.showNext ? '' : 'hidden'}>
       <div class="grid2">
         ${field('stk-nkm', 'Na kilometraži', STK.nextKm, 'inputmode="numeric"')}
@@ -1462,10 +1463,12 @@ async function refreshSticker() {
 const scheduleSticker = () => { clearTimeout(stkTimer); stkTimer = setTimeout(refreshSticker, 250); };
 
 function stickerInput(el) {
+  if (el.id === 'stk-next') { STK.nextChosen = true; return stickerNext(el.checked); }
   const k = { 'stk-items': 'items', 'stk-note': 'note', 'stk-date': 'date', 'stk-km': 'km', 'stk-nkm': 'nextKm', 'stk-ndate': 'nextDate' }[el.id];
   if (!k) return;
   STK[k] = ['km', 'nextKm'].includes(k) ? el.value.replace(/\D/g, '') : el.value;
   if (k === 'nextKm' || k === 'nextDate') STK.nextTouched = true;
+  if (k === 'items' && !STK.nextChosen && !STK.showNext && wantsNext(el.value.split('\n'))) stickerNext(true);   // upisan mali servis -> štikliraj
   if ((k === 'km' || k === 'date') && !STK.nextTouched) {
     const nx = nextService(STK.km, STK.date, S.settings.intervals);
     STK.nextKm = nx.km; STK.nextDate = nx.date;
@@ -1477,9 +1480,26 @@ function stickerInput(el) {
 
 function stickerNext(show) {
   STK.showNext = show;
-  document.querySelectorAll('[data-stknext]').forEach((b) => { const on = (b.dataset.stknext === '1') === show; b.classList.toggle('dark', on); b.classList.toggle('light', !on); });
-  $('#stk-nextf').hidden = !show;
-  refreshSticker();
+  if ($('#stk-next')) $('#stk-next').checked = show;
+  if ($('#stk-nextf')) $('#stk-nextf').hidden = !show;
+  scheduleSticker();
+}
+
+// Glasom: stavke se dodaju na spisak, a „kilometraža …", „napomena …", „sledeći servis …" idu u svoja polja.
+async function voiceSticker() {
+  const variants = await listen('Npr. „mali servis, filter vazduha, pločice" ili „kilometraža 180 hiljada"');
+  if (!variants || !variants.length || !STK || !$('#stk-items')) return;
+  const said = variants[0];
+  const changed = applyStickerVoice(STK, parseStickerVoice(said), S.settings.intervals);
+  const ids = { items: ['stk-items'], note: ['stk-note'], date: ['stk-date'], km: ['stk-km'], next: ['stk-nkm', 'stk-ndate'] };
+  const val = { 'stk-items': STK.items, 'stk-note': STK.note, 'stk-date': STK.date, 'stk-km': STK.km, 'stk-nkm': STK.nextKm, 'stk-ndate': STK.nextDate };
+  document.querySelectorAll('#sheet .field.voiced').forEach((el) => el.classList.remove('voiced'));
+  for (const c of changed) for (const id of ids[c] || []) { const el = $('#' + id); if (el) { el.value = val[id]; el.classList.add('voiced'); } }
+  if ($('#stk-items')) $('#stk-items').rows = Math.max(4, STK.items.split('\n').length + 1);
+  if (changed.includes('show') || changed.includes('next')) stickerNext(STK.showNext);
+  $('#stk-heard').innerHTML = `<div class="heard" style="margin:8px 2px 0">Čuo sam: <b>${esc(said)}</b></div>`;
+  if (!changed.length) toast('Nisam razumeo šta da upišem. Reci npr. „mali servis" ili „kilometraža 180 hiljada"', 4500);
+  await refreshSticker();
 }
 
 async function shareSticker() {
@@ -1985,7 +2005,7 @@ function fabAction() {
   if (!S.lic.ok) return null;
   const sh = $('#sheet');
   if (!sh.hidden) {
-    for (const sel of ['#f-voice', '#b-voice', '#h-voice', '#hl-voice']) {
+    for (const sel of ['#f-voice', '#b-voice', '#h-voice', '#hl-voice', '#stk-voice']) {
       const b = $(sel);
       if (b) return () => b.click();
     }
@@ -2069,7 +2089,7 @@ document.addEventListener('click', (e) => {
   if (t.id === 'sup-del') return deleteSupplier();
   if (t.id === 'ph-share' || t.id === 'ph-share-parts') return sharePhotoFromViewer(t.id === 'ph-share-parts');
   if (t.id === 'ph-del') return deletePhoto();
-  if (t.dataset.stknext) return STK && stickerNext(t.dataset.stknext === '1');
+  if (t.id === 'stk-voice') return voiceSticker();
   if (t.id === 'stk-share') return shareSticker();
   if (t.dataset.bitem) return openBill(billVehicle(), t.dataset.bitem);
   if (t.dataset.bdel) return deleteBillItem(t.dataset.bdel);
